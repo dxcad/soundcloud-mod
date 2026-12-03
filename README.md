@@ -1,6 +1,12 @@
+<p align="center">
+  <img src="assets/icon.png" alt="SoundCloud Mod" width="120" />
+</p>
+
 # SoundCloud Mod
 
 > Неофициальный десктопный клиент SoundCloud для Windows: прослушивание, лайки, профили, караоке-тексты, Discord Rich Presence и глубокая кастомизация без лишней нагрузки на CPU.
+
+**Статус:** 🚧 проект находится в активной разработке. Новые функции и исправления добавляются регулярно.
 
 ![Electron](https://img.shields.io/badge/Electron-33.4.11-47848F?logo=electron&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows&logoColor=white)
