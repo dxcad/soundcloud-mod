@@ -1,0 +1,769 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' https:; font-src 'self' data:"
+    />
+    <title>SoundCloud Mod</title>
+    <link rel="icon" href="../assets/icon.png" />
+    <script src="theme-boot.js"></script>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="window">
+      <div class="app-backdrop" id="appBackdrop" aria-hidden="true">
+        <div class="app-backdrop-layer" id="appBackdropA"></div>
+        <div class="app-backdrop-layer" id="appBackdropB"></div>
+        <div class="app-backdrop-veil"></div>
+      </div>
+
+      <div class="fx-layer" id="fxLayer" aria-hidden="true">
+        <div class="fx-grain"></div>
+        <div class="fx-particles" id="fxParticles"></div>
+      </div>
+
+      <header class="topbar">
+        <button class="brand" id="homeBtn" title="На главную">
+          <img class="brand-logo" src="../assets/icon.png" alt="" />
+          <span class="brand-name">SoundCloud</span>
+        </button>
+
+        <nav class="nav-tabs" aria-label="Разделы">
+          <button class="nav-tab active" id="navHome" type="button">Главная</button>
+          <button class="nav-tab" id="navWave" type="button">Миксы</button>
+          <button class="nav-tab" id="navLikes" type="button">Лайки</button>
+        </nav>
+
+        <div class="searchbar">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.6" fill="none" stroke="currentColor" stroke-width="2" />
+            <path d="M16.2 16.2 20.5 20.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <input
+            id="q"
+            type="text"
+            placeholder="Поиск треков, пользователей или ссылка soundcloud.com/..."
+            spellcheck="false"
+            autocomplete="off"
+          />
+          <button id="searchBtn" class="search-submit" title="Найти (Enter)" aria-label="Найти">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M5 12h13M12.5 6l6 6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="top-right">
+          <button class="account-chip" id="accountBtn" title="Аккаунт SoundCloud">
+            <span class="account-avatar" id="accountAvatar"></span>
+            <span class="account-name" id="accountName">Войти</span>
+          </button>
+          <button class="wbtn palette-btn" id="appearanceBtn" title="Темы и фоны">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3.2a8.8 8.8 0 1 0 0 17.6h1.2a1.8 1.8 0 0 0 .5-3.52 1.8 1.8 0 0 1 .5-3.52h2.03A4.57 4.57 0 0 0 20.8 9.2C20.8 5.9 16.86 3.2 12 3.2Z" />
+              <circle cx="7.6" cy="10" r="1.05" fill="currentColor" stroke="none" />
+              <circle cx="10.4" cy="7.1" r="1.05" fill="currentColor" stroke="none" />
+              <circle cx="14.2" cy="7.5" r="1.05" fill="currentColor" stroke="none" />
+              <circle cx="7.9" cy="13.6" r="1.05" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+          <button class="wbtn" id="settingsBtn" title="Настройки">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 7h8.6M17.4 7H20M4 12h2.6M11.4 12H20M4 17h8.6M17.4 17H20" />
+              <circle cx="15" cy="7" r="2.1" />
+              <circle cx="9" cy="12" r="2.1" />
+              <circle cx="15" cy="17" r="2.1" />
+            </svg>
+          </button>
+          <div class="wins">
+            <button class="wbtn" id="minBtn" title="Свернуть">&#8211;</button>
+            <button class="wbtn" id="maxBtn" title="Развернуть">&#9723;</button>
+            <button class="wbtn close" id="closeBtn" title="Закрыть">&#10005;</button>
+          </div>
+        </div>
+      </header>
+
+      <main id="main">
+        <div class="content">
+          <div class="page-head">
+            <button class="page-back" id="pageBack" type="button" hidden title="Назад">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M15 6l-6 6 6 6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span>Назад</span>
+            </button>
+            <h1 id="pageTitle">Главная</h1>
+            <span class="page-sub" id="pageSub"></span>
+            <button class="text-btn page-action" id="syncLikes" type="button" hidden>Обновить</button>
+            <button class="text-btn page-action" id="waveRefresh" type="button" hidden>Обновить миксы</button>
+          </div>
+
+          <section class="home" id="hero">
+            <div class="block" id="recentBlock" hidden>
+              <div class="block-head">
+                <h2>Недавно слушали</h2>
+                <button class="text-btn" id="clearRecent">Очистить</button>
+              </div>
+              <div class="cards" id="recentGrid"></div>
+            </div>
+
+            <button class="wave-cta" id="waveCta" type="button" hidden>
+              <span class="wave-cta-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M8 5.2v13.6L19 12z" /></svg>
+              </span>
+              <span class="wave-cta-main">
+                <b>Миксы</b>
+                <span id="waveCtaSub">Рекомендации по твоим лайкам</span>
+              </span>
+              <span class="wave-cta-go">Включить</span>
+            </button>
+
+            <div class="block" id="chartBlock" hidden>
+              <div class="block-head">
+                <h2>Сейчас популярно</h2>
+              </div>
+              <div class="list" id="chartList"></div>
+            </div>
+
+            <div class="block">
+              <div class="block-head">
+                <h2>Жанры</h2>
+              </div>
+              <div class="genres" id="chips"></div>
+            </div>
+
+            <p class="home-hint" id="homeHint" hidden>
+              Введите название трека или артиста в поиске — результаты появятся здесь.
+            </p>
+          </section>
+
+          <section class="results" id="results" hidden></section>
+        </div>
+
+        <section class="lyrics-view" id="lyricsView" hidden aria-label="Текст песни">
+          <div class="lyrics-backdrop" aria-hidden="true">
+            <img class="lyrics-backdrop-img" id="lyricsBg" alt="" />
+          </div>
+          <span class="lyrics-veil" aria-hidden="true"></span>
+
+          <header class="lyrics-head">
+            <div class="lyrics-now">
+              <span class="lyrics-mini-cover" id="lyricsCover" aria-hidden="true">
+                <img id="lyricsCoverImg" alt="" hidden />
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" />
+                </svg>
+              </span>
+              <div class="lyrics-now-text">
+                <span class="lyrics-kicker">Текст песни</span>
+                <h2 class="lyrics-track-title" id="lyricsTrackTitle"></h2>
+                <button type="button" class="lyrics-track-artist" id="lyricsTrackArtist"></button>
+              </div>
+            </div>
+
+            <div class="lyrics-head-side">
+              <span class="lyrics-source" id="lyricsSource" hidden></span>
+              <button type="button" class="lyrics-edit" id="lyricsEditBtn" title="Изменить текст" aria-label="Изменить текст" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M4.6 19.4h3.3L18.2 9.1a2.2 2.2 0 0 0-3.1-3.1L4.8 16.3l-.2 3.1Z" stroke-linejoin="round" />
+                  <path d="m13.7 7.4 3 3" stroke-linecap="round" />
+                </svg>
+              </button>
+              <button type="button" class="lyrics-close" id="lyricsClose" title="Закрыть текст (Esc)" aria-label="Закрыть текст">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="lyrics-stage">
+            <div class="lyrics-scroll" id="lyricsScroll">
+              <div class="lyrics-lines" id="lyricsLines"></div>
+            </div>
+
+            <div class="lyrics-state" id="lyricsLoading" hidden>
+              <span class="lyrics-spinner" aria-hidden="true"></span>
+              <p>Ищу текст…</p>
+            </div>
+
+            <div class="lyrics-state lyrics-state-empty" id="lyricsEmpty" hidden>
+              <span class="lyrics-empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <rect x="9" y="3.4" width="6" height="10.6" rx="3" />
+                  <path d="M5.8 11.4a6.2 6.2 0 0 0 12.4 0M12 17.6V21M9.2 21h5.6" stroke-linecap="round" />
+                </svg>
+              </span>
+              <h3 id="lyricsEmptyTitle">Текст для этого трека пока не добавлен</h3>
+              <p id="lyricsEmptyText">Текст появится здесь, как только его добавят в LRCLIB.</p>
+              <div class="lyrics-empty-actions">
+                <button type="button" class="btn" id="lyricsRetry" hidden>Попробовать снова</button>
+                <button type="button" class="btn primary" id="lyricsManualBtn">Вставить текст вручную</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lyrics-editor" id="lyricsEditor" hidden>
+            <div class="lyrics-editor-veil" id="lyricsEditorVeil"></div>
+            <form class="lyrics-editor-card" id="lyricsEditorForm">
+              <header class="lyrics-editor-head">
+                <div>
+                  <h3>Текст песни</h3>
+                  <p>Вставь текст. Если добавить таймкоды вида <code>[00:12.34]</code>, строки будут подсвечиваться синхронно.</p>
+                </div>
+                <button type="button" class="lyrics-close" id="lyricsEditorClose" title="Закрыть" aria-label="Закрыть">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6 6 18" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </header>
+              <textarea id="lyricsEditorText" spellcheck="false" placeholder="[00:12.34] Первая строка&#10;[00:16.20] Вторая строка&#10;&#10;или обычный текст без таймкодов"></textarea>
+              <footer class="lyrics-editor-foot">
+                <button type="button" class="text-btn danger" id="lyricsEditorDelete" hidden>Удалить мой текст</button>
+                <span class="lyrics-editor-hint">Ctrl + Enter — сохранить</span>
+                <div class="lyrics-editor-actions">
+                  <button type="button" class="btn" id="lyricsEditorCancel">Отмена</button>
+                  <button type="submit" class="btn primary" id="lyricsEditorSave">Сохранить</button>
+                </div>
+              </footer>
+            </form>
+          </div>
+        </section>
+      </main>
+
+      <footer class="player">
+        <div class="player-viz" id="playerViz" aria-hidden="true">
+          <div class="viz-bars" id="vizBars"></div>
+        </div>
+
+        <div class="wave" id="wave" title="Перемотать">
+          <div class="wave-bars wave-base" id="waveBase"></div>
+          <div class="wave-bars wave-fill" id="waveFill"></div>
+          <div class="wave-line-fill" id="waveLineFill" aria-hidden="true"></div>
+          <svg class="wave-smooth" id="waveSmooth" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="waveSmoothGradient" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="var(--accent-soft)" />
+                <stop offset="100%" stop-color="var(--accent)" />
+              </linearGradient>
+              <clipPath id="waveSmoothClip">
+                <rect id="waveSmoothClipRect" x="0" y="0" width="100" height="100" />
+              </clipPath>
+            </defs>
+            <path class="wave-smooth-base" id="waveSmoothBase" d="" />
+            <path class="wave-smooth-fill" id="waveSmoothFill" d="" clip-path="url(#waveSmoothClip)" />
+          </svg>
+        </div>
+
+        <div class="controls">
+          <div class="now">
+            <div class="cover" id="cover">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="cover-ph">
+                <path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" />
+              </svg>
+              <img id="coverImg" alt="" hidden />
+            </div>
+            <div class="meta">
+              <div class="title" id="trackTitle">Ничего не играет</div>
+              <button type="button" class="artist" id="trackArtist">Выбери трек, чтобы начать</button>
+            </div>
+          </div>
+
+          <div class="center">
+            <div class="transport">
+              <button class="tbtn" id="prevBtn" title="Предыдущий">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 5h2.2v14H7z" />
+                  <path d="M19.5 5.6v12.8L9.6 12z" />
+                </svg>
+              </button>
+              <button class="tbtn play" id="playBtn" title="Играть / пауза (пробел)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" /></svg>
+              </button>
+              <button class="tbtn" id="nextBtn" title="Следующий">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M14.8 5H17v14h-2.2z" />
+                  <path d="M4.5 5.6v12.8L14.4 12z" />
+                </svg>
+              </button>
+            </div>
+            <div class="time"><span id="cur">0:00</span><i>/</i><span id="dur">0:00</span></div>
+          </div>
+
+          <div class="extra">
+            <button class="lyrics-btn" id="lyricsBtn" type="button" title="Текст песни" aria-pressed="false" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="9" y="3.4" width="6" height="10.6" rx="3" />
+                <path d="M5.8 11.4a6.2 6.2 0 0 0 12.4 0M12 17.6V21M9.2 21h5.6" stroke-linecap="round" />
+              </svg>
+              <span>Текст</span>
+            </button>
+            <button class="tbtn small like-btn" id="likeBtn" type="button" title="Лайкнуть в SoundCloud" aria-pressed="false" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 20.5 4.7 13.4a4.5 4.5 0 0 1 6.4-6.3l.9.9.9-.9a4.5 4.5 0 0 1 6.4 6.3Z" />
+              </svg>
+            </button>
+            <button class="tbtn small" id="repeatBtn" title="Повтор">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M17 2.6 20.4 6 17 9.4" />
+                <path d="M3.6 11.4V9.6A3.6 3.6 0 0 1 7.2 6h13.2" />
+                <path d="M7 21.4 3.6 18 7 14.6" />
+                <path d="M20.4 12.6v1.8a3.6 3.6 0 0 1-3.6 3.6H3.6" />
+              </svg>
+            </button>
+            <div class="vol">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M4 9.2h3.1L11.6 5.6v12.8L7.1 14.8H4z" />
+                <path d="M15.4 8.6a4.9 4.9 0 0 1 0 6.8" stroke-linecap="round" />
+              </svg>
+              <input id="vol" type="range" min="0" max="1" step="0.01" value="0.8" />
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      <div class="settings-view" id="settingsView" hidden>
+        <div class="settings-head">
+          <div>
+            <h2>Настройки</h2>
+            <p>Изменения сохраняются сразу</p>
+          </div>
+          <div class="settings-actions">
+            <button class="wbtn" id="setMin" title="Свернуть окно">&#8211;</button>
+            <button class="wbtn close" id="setClose" title="Закрыть настройки (Esc)">&#10005;</button>
+          </div>
+        </div>
+
+        <div class="settings-body">
+          <nav class="settings-nav" id="settingsNav">
+            <button class="nav-item active" data-section="appearance">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <circle cx="12" cy="12" r="8.4" />
+                <circle cx="9" cy="9.6" r="1.2" fill="currentColor" />
+                <circle cx="15" cy="9.6" r="1.2" fill="currentColor" />
+                <circle cx="12" cy="15.4" r="1.2" fill="currentColor" />
+              </svg>
+              Внешний вид
+            </button>
+            <button class="nav-item" data-section="customize">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <path d="M4 7h8.6M17.4 7H20M4 12h2.6M11.4 12H20M4 17h8.6M17.4 17H20" />
+                <circle cx="15" cy="7" r="2.1" />
+                <circle cx="9" cy="12" r="2.1" />
+                <circle cx="15" cy="17" r="2.1" />
+              </svg>
+              Кастомизация
+            </button>
+            <button class="nav-item" data-section="launcher">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <rect x="3.2" y="4.4" width="17.6" height="12.4" rx="2" />
+                <path d="M8 20h8M12 16.8V20" stroke-linecap="round" />
+              </svg>
+              Запуск и окно
+            </button>
+            <button class="nav-item" data-section="playback">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <circle cx="7" cy="17.4" r="2.6" />
+                <circle cx="17.4" cy="15.4" r="2.6" />
+                <path d="M9.6 17.2V6.6l10.4-2v10.6" stroke-linecap="round" />
+              </svg>
+              Воспроизведение
+            </button>
+            <button class="nav-item" data-section="discord">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <path d="M20.4 6.4A16 16 0 0 0 16.7 5l-.5 1.1a12 12 0 0 0-8.4 0L7.3 5a16 16 0 0 0-3.7 1.4C1.3 9.9.6 13.3 1 16.6A16 16 0 0 0 5.9 19l.9-1.5a10 10 0 0 1-1.7-.9l.4-.3a11.4 11.4 0 0 0 9 0l.4.3a10 10 0 0 1-1.7.9L14 19a16 16 0 0 0 4.9-2.4c.5-3.9-.5-7.3-2.5-10.2Z" />
+                <circle cx="9" cy="12.6" r="1.3" fill="currentColor" stroke="none" />
+                <circle cx="15" cy="12.6" r="1.3" fill="currentColor" stroke="none" />
+              </svg>
+              Discord
+            </button>
+            <button class="nav-item" data-section="soundcloud">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <path d="M6.6 18.2h11.1a4.3 4.3 0 0 0 .5-8.57 6.1 6.1 0 0 0-11.6-.62 4.6 4.6 0 0 0 0 9.19Z" />
+              </svg>
+              SoundCloud
+            </button>
+            <button class="nav-item" data-section="about">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <circle cx="12" cy="12" r="8.6" />
+                <path d="M12 11v5.6" stroke-linecap="round" />
+                <circle cx="12" cy="7.9" r="1.1" fill="currentColor" stroke="none" />
+              </svg>
+              О программе
+            </button>
+          </nav>
+
+          <div class="settings-content" id="settingsContent">
+            <section class="set-section active" data-section="appearance">
+              <h3>Интерфейс</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Меньше анимаций</b>
+                  <span>Отключить появление и подсветку</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="reduceMotion"></button>
+              </div>
+            </section>
+
+            <section class="set-section" data-section="customize">
+              <h3>Пресеты</h3>
+              <p class="hint preset-hint">Один клик — готовая комбинация темы, материалов и эффектов.</p>
+              <div class="preset-grid" id="presetGrid"></div>
+
+              <h3>Темы</h3>
+              <div class="theme-grid" id="themeGrid"></div>
+
+              <h3>Цвет и стиль</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Акцентный цвет</b>
+                  <span>Кнопки, прогресс и подсветка активных элементов</span>
+                </div>
+                <div class="accent-picker" id="accentPicker"></div>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Чёрно-белый режим</b>
+                  <span>Убирает все цвета интерфейса, обложек и волны</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="monochrome"></button>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Скрывать промо-блоки</b>
+                  <span>Убирает блок «Сейчас популярно» и рекламные вставки</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="hidePromo"></button>
+              </div>
+
+              <h3>Фон приложения</h3>
+              <div class="bg-grid" id="bgGrid"></div>
+
+              <div class="bg-custom" id="bgCustom" hidden>
+                <div class="bg-custom-row">
+                  <button type="button" class="btn tiny" id="bgUploadBtn">Загрузить файл</button>
+                  <input type="file" id="bgFile" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden />
+                  <input class="bg-url" id="bgUrl" placeholder="или ссылка https://…" spellcheck="false" autocomplete="off" />
+                  <button type="button" class="btn tiny" id="bgUrlApply">Применить</button>
+                </div>
+                <div class="bg-slider-row">
+                  <label for="bgBlur">Размытие <output id="bgBlurValue">28</output></label>
+                  <input id="bgBlur" type="range" min="0" max="60" step="1" value="28" />
+                </div>
+                <div class="bg-slider-row">
+                  <label for="bgDim">Затемнение <output id="bgDimValue">45</output></label>
+                  <input id="bgDim" type="range" min="0" max="85" step="1" value="45" />
+                </div>
+                <p class="hint" id="bgCustomHint">Картинка или GIF сохраняется локально на этом компьютере.</p>
+              </div>
+
+              <h3>Визуализация и эффекты</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Аудио-визуализатор</b>
+                  <span>Эквалайзер или пульсация обложки в такт низким частотам</span>
+                </div>
+                <div class="segmented" data-custom-setting="visualizer">
+                  <button type="button" data-value="off">Выключен</button>
+                  <button type="button" data-value="bars">Эквалайзер</button>
+                  <button type="button" data-value="pulse">Пульсация</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Стиль прогресс-бара</b>
+                  <span>Классическая волна SoundCloud, неоновая линия или плавная волна</span>
+                </div>
+                <div class="segmented" data-setting="progressStyle">
+                  <button type="button" data-value="wave" title="Классическая волна SoundCloud">Волна</button>
+                  <button type="button" data-value="line" title="Неоновая линия">Неон</button>
+                  <button type="button" data-value="smooth" title="Плавная волна">Плавная</button>
+                </div>
+              </div>
+              <p class="hint viz-hint" id="vizStatus" hidden></p>
+
+              <h3>Материалы и геометрия</h3>
+              <div class="set-row slider-row">
+                <div class="label">
+                  <b>Прозрачность панелей</b>
+                  <span>Альфа-канал карточек, сайдбара и плеера</span>
+                </div>
+                <div class="range-control">
+                  <input id="panelOpacity" type="range" min="0.4" max="1" step="0.01" value="1" />
+                  <output id="panelOpacityValue">1.00</output>
+                </div>
+              </div>
+              <div class="set-row slider-row">
+                <div class="label">
+                  <b>Размытие стекла</b>
+                  <span>Backdrop-filter для полупрозрачных поверхностей</span>
+                </div>
+                <div class="range-control">
+                  <input id="glassBlur" type="range" min="0" max="25" step="1" value="0" />
+                  <output id="glassBlurValue">0 px</output>
+                </div>
+              </div>
+              <div class="set-row slider-row">
+                <div class="label">
+                  <b>Скругление углов</b>
+                  <span>Карточки, кнопки, обложки и панели</span>
+                </div>
+                <div class="range-control">
+                  <input id="radiusRange" type="range" min="0" max="24" step="1" value="8" />
+                  <output id="radiusValue">8 px</output>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Плотность интерфейса</b>
+                  <span>Отступы и размер карточек в списках треков</span>
+                </div>
+                <div class="segmented" data-custom-setting="density">
+                  <button type="button" data-value="compact">Компактный</button>
+                  <button type="button" data-value="standard">Стандартный</button>
+                  <button type="button" data-value="spacious">Просторный</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Эффекты поверх фона</b>
+                  <span>Зернистость винила или парящие частицы</span>
+                </div>
+                <div class="segmented" data-custom-setting="backgroundEffect">
+                  <button type="button" data-value="none">Нет</button>
+                  <button type="button" data-value="grain">Зернистость</button>
+                  <button type="button" data-value="particles">Частицы</button>
+                </div>
+              </div>
+
+              <h3>Адаптивные цвета и шрифт</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Акцентный цвет из обложки</b>
+                  <span>Доминирующий яркий цвет текущего трека</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-custom-setting="adaptiveAccent"></button>
+              </div>
+              <p class="hint viz-hint" id="adaptiveAccentStatus" hidden></p>
+              <div class="set-row">
+                <div class="label">
+                  <b>Шрифт интерфейса</b>
+                  <span>Современный, моноширинный или округлый</span>
+                </div>
+                <div class="segmented" data-custom-setting="font">
+                  <button type="button" data-value="modern">Современный</button>
+                  <button type="button" data-value="mono">Моноширинный</button>
+                  <button type="button" data-value="rounded">Округлый</button>
+                </div>
+              </div>
+              <div class="set-row no-border">
+                <div class="label">
+                  <b>Расширенные настройки</b>
+                  <span>Вернуть материалы, эффекты и шрифт к значениям по умолчанию</span>
+                </div>
+                <button class="btn tiny" id="resetCustomizer" type="button">Сбросить</button>
+              </div>
+            </section>
+
+            <section class="set-section" data-section="launcher">
+              <h3>Запуск</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Запускать вместе с Windows</b>
+                  <span>Плеер будет стартовать автоматически при входе</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="launchAtLogin"></button>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Стартовать свёрнутым в трей</b>
+                  <span>Окно не показывается, иконка ждёт в трее</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="startMinimized"></button>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Закрывать в трей</b>
+                  <span>Крестик прячет окно, а не закрывает плеер</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="closeToTray"></button>
+              </div>
+
+              <h3>Окно</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Всегда поверх окон</b>
+                  <span>Плеер не прячется за другими приложениями</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="alwaysOnTop"></button>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Запоминать размер и позицию</b>
+                  <span>Открывать окно там, где закрыли</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="rememberBounds"></button>
+              </div>
+            </section>
+
+            <section class="set-section" data-section="playback">
+              <h3>Поток</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Качество звука</b>
+                  <span>«Экономия» подбирает поток с меньшим битрейтом</span>
+                </div>
+                <div class="segmented" data-setting="quality">
+                  <button data-value="high">Высокое</button>
+                  <button data-value="low">Экономия</button>
+                </div>
+              </div>
+
+              <h3>Очередь</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Играть следующий трек</b>
+                  <span>Автоматически переходить по результатам поиска</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="autoplayNext"></button>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Повтор</b>
+                  <span>Начинать очередь заново после последнего трека</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="repeat"></button>
+              </div>
+
+              <h3>Управление</h3>
+              <div class="set-row">
+                <div class="label">
+                  <b>Шаг перемотки</b>
+                  <span>Стрелки ← / → и кнопки перемотки</span>
+                </div>
+                <div class="segmented" data-setting="seekStep">
+                  <button data-value="5">5 с</button>
+                  <button data-value="10">10 с</button>
+                  <button data-value="15">15 с</button>
+                  <button data-value="30">30 с</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="set-section" data-section="discord">
+              <h3>Rich Presence</h3>
+              <div class="field">
+                <label for="cfgAppId">Discord Application ID</label>
+                <input id="cfgAppId" placeholder="1234567890123456789" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="cfgAsset">Имя ассета с картинкой (необязательно)</label>
+                <input id="cfgAsset" placeholder="например, soundcloud" spellcheck="false" />
+              </div>
+
+              <div class="set-row">
+                <div class="label">
+                  <b>Тип активности</b>
+                  <span>Как Discord подпишет статус</span>
+                </div>
+                <div class="segmented" data-setting="discordType">
+                  <button data-value="listening">Слушает</button>
+                  <button data-value="playing">Играет</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Показывать прогресс</b>
+                  <span>Полоса времени трека в профиле</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="discordShowProgress"></button>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Кнопка «Открыть в SoundCloud»</b>
+                  <span>Ссылка на трек прямо в статусе</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="discordShowButtons"></button>
+              </div>
+
+              <div class="status-box">
+                <span class="status-dot" id="discordDot"></span>
+                <span id="discordStatus">Проверяю подключение…</span>
+                <button class="btn tiny" id="discordReconnect">Переподключить</button>
+              </div>
+            </section>
+
+            <section class="set-section" data-section="soundcloud">
+              <h3>Доступ к API</h3>
+              <p class="hint">
+                Ключ <code>client_id</code> достаётся автоматически из веб-плеера SoundCloud.
+                Вставлять вручную нужно только если авто-получение перестало работать.
+              </p>
+              <div class="field">
+                <label for="cfgClientId">client_id вручную</label>
+                <input id="cfgClientId" placeholder="оставь пустым для автополучения" spellcheck="false" />
+              </div>
+              <div class="status-box">
+                <span class="status-dot" id="scDot"></span>
+                <span id="scStatus">Ключ ещё не получен</span>
+                <button class="btn tiny" id="scRefresh">Обновить</button>
+                <button class="btn tiny" id="scVerify">Проверить</button>
+              </div>
+            </section>
+
+            <section class="set-section" data-section="about">
+              <div class="about-brand">
+                <img src="../assets/icon.png" alt="" />
+                <div><b>SoundCloud Mod</b><span>Десктопный плеер SoundCloud</span></div>
+              </div>
+
+              <h3>Версии</h3>
+              <div class="about-grid">
+                <div><span>Плеер</span><b id="verApp">—</b></div>
+                <div><span>Electron</span><b id="verElectron">—</b></div>
+                <div><span>Chromium</span><b id="verChrome">—</b></div>
+                <div><span>Node.js</span><b id="verNode">—</b></div>
+              </div>
+
+              <h3>Файлы</h3>
+              <div class="path-box" id="configPath">—</div>
+              <div class="set-row no-border">
+                <div class="label">
+                  <b>Сбросить настройки</b>
+                  <span>Темы, окно и воспроизведение вернутся к исходным</span>
+                </div>
+                <button class="btn" id="resetSettings">Сбросить</button>
+              </div>
+              <div class="set-row no-border">
+                <div class="label">
+                  <b>Папка приложения</b>
+                  <span>Здесь лежат config.json и логи</span>
+                </div>
+                <button class="btn" id="openConfig">Открыть</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <div class="acc-view" id="accountView" hidden>
+        <div class="acc-card" role="dialog" aria-modal="true" aria-labelledby="accTitle">
+          <div class="acc-head">
+            <h2 id="accTitle">Аккаунт SoundCloud</h2>
+            <button class="wbtn close" id="accClose" title="Закрыть (Esc)">&#10005;</button>
+          </div>
+          <div class="acc-body" id="accBody"></div>
+        </div>
+      </div>
+
+      <div class="toast" id="toast"></div>
+    </div>
+
+    <audio id="audio" preload="auto" crossorigin="anonymous"></audio>
+
+    <script src="../node_modules/hls.js/dist/hls.min.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

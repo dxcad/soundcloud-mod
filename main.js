@@ -1,0 +1,3942 @@
+'use strict'
+
+const { app, BrowserWindow, ipcMain, shell, net, session, Menu, Tray, nativeImage } = require('electron')
+const path = require('node:path')
+const fs = require('node:fs')
+const zlib = require('node:zlib')
+const { DiscordRPC } = require('./discord-rpc')
+
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
+const API = 'https://api-v2.soundcloud.com'
+
+// Имя приложения определяет папку данных (%APPDATA%\SoundCloud Mod).
+app.setName('SoundCloud Mod')
+app.setAppUserModelId('com.soundcloudmod.desktop')
+
+// В dev-режиме используем отдельный профиль, чтобы не смешивать его
+// с установленной версией и не читать её настройки/аккаунт.
+if (!app.isPackaged) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'SoundCloud Mod Dev'))
+}
+
+const ASSETS_DIR = path.join(__dirname, 'assets')
+const ICON_PNG = path.join(ASSETS_DIR, 'icon.png')
+
+// Настройки всегда живут в профиле пользователя, а не в папке проекта.
+// Это не даёт случайно закоммитить config.json с токеном аккаунта.
+const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json')
+
+try {
+  fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true })
+} catch {}
+
+// Необязательный .env: удобно для локальной разработки и CI.
+// В обычной работе ключи задаются в настройках приложения.
+function loadEnvFile() {
+  const candidates = [path.join(process.cwd(), '.env'), path.join(__dirname, '.env')]
+  for (const file of candidates) {
+    let text = ''
+    try {
+      text = fs.readFileSync(file, 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/)
+      if (!match) continue
+      const key = match[1]
+      let value = match[2].trim()
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1)
+      }
+      if (process.env[key] === undefined) process.env[key] = value
+    }
+  }
+}
+
+loadEnvFile()
+
+const THEMES = ['soundcloud', 'midnight', 'neon', 'sunset', 'mint', 'cyberpunk', 'mono', 'amoled']
+
+const SETTINGS_DEFAULTS = {
+  theme: 'soundcloud',
+  progressStyle: 'wave',
+  reduceMotion: false,
+  monochrome: false,
+  accent: '#ff5500',
+  compact: false,
+  hidePromo: false,
+  alwaysOnTop: false,
+  rememberBounds: true,
+  closeToTray: false,
+  startMinimized: false,
+  launchAtLogin: false,
+  autoplayNext: true,
+  repeat: false,
+  seekStep: 5,
+  quality: 'high',
+  discordType: 'listening',
+  discordShowProgress: true,
+  discordShowButtons: true,
+}
+
+const DEFAULTS = {
+  discordAppId: process.env.SC_DISCORD_APP_ID || '',
+  largeImageKey: process.env.SC_DISCORD_LARGE_IMAGE_KEY || '',
+  clientId: process.env.SC_CLIENT_ID || '',
+  account: null,
+  settings: {},
+  window: null,
+}
+
+const SELF_TEST = process.argv.includes('--self-test')
+const AUTH_PROBE = process.argv.includes('--auth-probe')
+const LIKE_PROBE = process.argv.includes('--like-probe')
+const LYRICS_PROBE = process.argv.includes('--lyrics-probe')
+const LYRICS_SEARCH_PROBE = process.argv.includes('--lyrics-search-probe')
+const HIDDEN_START = process.argv.includes('--hidden')
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+if (SELF_TEST) {
+  app.commandLine.appendSwitch('disable-renderer-backgrounding')
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+}
+
+let config = loadConfig()
+let clientIdCache = config.clientId || ''
+let win = null
+let rpc = null
+let tray = null
+let quitting = false
+let autostartApplied = null
+let lastActivityPayload = null
+let boundsTimer = null
+let waveCache = null
+
+/* ------------------------------------------------------------------ config */
+
+function loadConfig() {
+  let parsed = null
+  try {
+    parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))
+  } catch {}
+
+  if (!parsed) {
+    const fresh = { ...DEFAULTS, settings: { ...SETTINGS_DEFAULTS } }
+    try {
+      fs.writeFileSync(CONFIG_PATH, JSON.stringify(fresh, null, 2), 'utf8')
+    } catch {}
+    return fresh
+  }
+
+  return {
+    ...DEFAULTS,
+    ...parsed,
+    settings: { ...SETTINGS_DEFAULTS, ...(parsed.settings || {}) },
+  }
+}
+
+function saveConfig(patch) {
+  config = { ...DEFAULTS, ...config, ...patch }
+  try {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8')
+  } catch (err) {
+    console.error('Не удалось записать config.json:', err && err.message)
+  }
+  return config
+}
+
+function getSettings() {
+  return { ...SETTINGS_DEFAULTS, ...(config.settings || {}) }
+}
+
+function sanitizeSettings(patch = {}) {
+  const next = { ...getSettings() }
+
+  const booleans = [
+    'reduceMotion',
+    'monochrome',
+    'compact',
+    'hidePromo',
+    'alwaysOnTop',
+    'rememberBounds',
+    'closeToTray',
+    'startMinimized',
+    'launchAtLogin',
+    'autoplayNext',
+    'repeat',
+    'discordShowProgress',
+    'discordShowButtons',
+  ]
+  for (const key of booleans) {
+    if (typeof patch[key] === 'boolean') next[key] = patch[key]
+  }
+
+  if (THEMES.includes(patch.theme)) next.theme = patch.theme
+  if (patch.progressStyle === 'wave' || patch.progressStyle === 'line' || patch.progressStyle === 'smooth') {
+    next.progressStyle = patch.progressStyle
+  }
+  if (patch.quality === 'high' || patch.quality === 'low') next.quality = patch.quality
+  if (patch.discordType === 'listening' || patch.discordType === 'playing') {
+    next.discordType = patch.discordType
+  }
+
+  if (typeof patch.accent === 'string') {
+    const accent = patch.accent.trim()
+    if (!accent) next.accent = ''
+    else if (/^#[0-9a-f]{6}$/i.test(accent)) next.accent = accent.toLowerCase()
+  }
+
+  const step = Number(patch.seekStep)
+  if ([3, 5, 10, 15, 30].includes(step)) next.seekStep = step
+
+  return next
+}
+
+/* -------------------------------------------------------------------- http */
+
+function withParam(rawUrl, key, value) {
+  try {
+    const url = new URL(rawUrl)
+    url.searchParams.set(key, value)
+    return url.toString()
+  } catch {
+    return rawUrl
+  }
+}
+
+async function httpGet(url, { json = true, timeout = 20000, retries = 1 } = {}) {
+  const headers = {
+    'User-Agent': UA,
+    Accept: json
+      ? 'application/json'
+      : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+  }
+
+  let res
+  try {
+    res = await net.fetch(url, { headers, signal: AbortSignal.timeout(timeout) })
+  } catch (chromiumError) {
+    try {
+      // Chromium-стек может быть недоступен (VPN/прокси) — пробуем Node-стек
+      res = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) })
+    } catch (nodeError) {
+      if (retries > 0) return httpGet(url, { json, timeout, retries: retries - 1 })
+      const reason = (nodeError.cause && nodeError.cause.code) || nodeError.message || chromiumError.message
+      throw new Error('Сеть недоступна: ' + reason)
+    }
+  }
+
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status} — ${url.slice(0, 120)}`)
+    err.status = res.status
+    throw err
+  }
+  return json ? res.json() : res.text()
+}
+
+// Запросы с методом и заголовками нужны для авторизованных действий
+// (лайки): GET-хелпера выше недостаточно.
+async function httpRequest(
+  url,
+  { method = 'GET', headers = {}, body, timeout = 20000, retries = 0 } = {},
+) {
+  const finalHeaders = {
+    'User-Agent': UA,
+    Accept: 'application/json',
+    'Accept-Language': 'en-US,en;q=0.9',
+    ...headers,
+  }
+
+  let res
+  try {
+    res = await net.fetch(url, {
+      method,
+      headers: finalHeaders,
+      body,
+      signal: AbortSignal.timeout(timeout),
+    })
+  } catch (chromiumError) {
+    try {
+      res = await fetch(url, {
+        method,
+        headers: finalHeaders,
+        body,
+        signal: AbortSignal.timeout(timeout),
+      })
+    } catch (nodeError) {
+      if (retries > 0) {
+        return httpRequest(url, { method, headers, body, timeout, retries: retries - 1 })
+      }
+      const reason =
+        (nodeError.cause && nodeError.cause.code) || nodeError.message || chromiumError.message
+      throw new Error('Сеть недоступна: ' + reason)
+    }
+  }
+
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status} — ${url.slice(0, 120)}`)
+    err.status = res.status
+    try {
+      err.body = (await res.text()).slice(0, 500)
+    } catch {}
+    throw err
+  }
+
+  const text = await res.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+/* ---------------------------------------------------------------- lyrics */
+
+const LRCLIB_API = 'https://lrclib.net/api'
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function lyricsKey(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const LYRICS_BRACKETS_RE = /[\(\[\{][^\)\]\}]*[\)\]\}]/g
+const LYRICS_URL_RE = /(?:https?:\/\/|www\.)\S+/gi
+const LYRICS_FEAT_RE = /\s+(?:feat(?:uring)?|ft)\.?\s+.*$/i
+const LYRICS_PROD_RE = /\s+(?:prod(?:uced)?\.?(?:\s+by)?|beat\s+by)\s+.*$/i
+const LYRICS_NOISE_RE =
+  /\b(?:official(?:\s+(?:audio|video|music\s+video|lyric\s+video|visuali[sz]er))?|audio|video|music\s+video|lyric\s+video|lyrics?|visuali[sz]er|premiere|exclusive|free\s+download|out\s+now|new\s+(?:song|single)|hq|hd|4k|8d\s+audio|bass\s+boosted|boosted|slowed(?:\s*\+\s*reverb)?|reverb|sped\s+up|speed\s+up|nightcore|clean|explicit|radio\s+edit|instrumental|karaoke)\b/gi
+const LYRICS_VERSION_RE =
+  /\b(?:remix|rmx|bootleg|flip|mashup|edit|cover|live|acoustic|extended\s+mix|club\s+mix|original\s+mix)\b/gi
+
+function normalizeLyricsText(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[“”„«»]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function stripLyricsBrackets(value) {
+  return normalizeLyricsText(String(value || '').replace(LYRICS_BRACKETS_RE, ' '))
+}
+
+// Оставляет содержимое скобок, чтобы поймать версию трека (Remix, Live, Cover),
+// когда оригинальная запись в LRCLIB не нашлась.
+function unwrapLyricsBrackets(value) {
+  return normalizeLyricsText(
+    String(value || '')
+      .replace(/[\(\[\{]/g, ' ')
+      .replace(/[\)\]\}]/g, ' '),
+  )
+}
+
+function stripLyricsNoise(value, { keepVersions = false } = {}) {
+  let result = stripLyricsBrackets(value)
+  result = result.replace(LYRICS_URL_RE, ' ')
+  result = result.replace(/[@#]\S+/g, ' ')
+  result = result.replace(LYRICS_FEAT_RE, ' ')
+  result = result.replace(LYRICS_PROD_RE, ' ')
+  result = result.replace(LYRICS_NOISE_RE, ' ')
+  if (!keepVersions) result = result.replace(LYRICS_VERSION_RE, ' ')
+  result = result.replace(/\s*[-–—]\s*(?:official|audio|video|lyrics?|visuali[sz]er)\s*$/i, ' ')
+  result = result.replace(/\s*[\(\[]\s*[\)\]]/g, ' ')
+  result = result.replace(/^[\s\-–—:|,]+|[\s\-–—:|,]+$/g, ' ')
+  result = result.replace(/^[\s/\\]+|[\s/\\]+$/g, ' ')
+  result = result.replace(/\s{2,}/g, ' ').trim()
+  return result
+}
+
+function splitArtistFromTitle(title, artist) {
+  const raw = normalizeLyricsText(title)
+  const empty = { title: '', artist: '', altTitle: '', altArtist: '' }
+  const match = raw.match(/^(.{1,90}?)\s+([-–—:|])\s+(.{1,140})$/)
+  if (!match) return empty
+
+  const left = match[1].trim()
+  const separator = match[2]
+  const right = match[3].trim()
+  const leftKey = lyricsKey(left)
+  const rightKey = lyricsKey(right)
+  const artistKey = lyricsKey(artist)
+
+  if (artistKey && (leftKey === artistKey || leftKey.includes(artistKey) || artistKey.includes(leftKey))) {
+    return { ...empty, title: right }
+  }
+  if (artistKey && (rightKey === artistKey || rightKey.includes(artistKey) || artistKey.includes(rightKey))) {
+    return { ...empty, title: left }
+  }
+  // Двоеточие часто встречается в обычных названиях («Love: Part 2»),
+  // поэтому делим по нему только при явном совпадении исполнителя выше.
+  if (separator !== ':' && left.split(/\s+/).length <= 6 && right.split(/\s+/).length <= 20) {
+    // SoundCloud не всегда следует формату «Artist - Track»: бывает и
+    // «Track - Artist». Оставляем обе трактовки, чтобы не потерять текст.
+    return { title: right, artist: left, altTitle: left, altArtist: right }
+  }
+  return empty
+}
+
+function lyricsTitleVariants(title, artist) {
+  const raw = normalizeLyricsText(title)
+  const split = splitArtistFromTitle(raw, artist)
+  const variants = []
+  const add = (value) => {
+    const clean = normalizeLyricsText(value)
+    if (!clean) return
+    const key = lyricsKey(clean)
+    if (!key) return
+    if (!variants.some((item) => lyricsKey(item) === key)) variants.push(clean)
+  }
+
+  const noBrackets = stripLyricsBrackets(raw)
+  const primaryWhole = stripLyricsNoise(noBrackets)
+  const primary = stripLyricsNoise(split.title || noBrackets)
+  const altPrimary = split.altTitle ? stripLyricsNoise(split.altTitle) : ''
+
+  // В неоднозначном «A - B» первой пробуем сторону, которая похожа на трек:
+  // для «Track - Artist» это левая часть, для «Artist - Track» — правая.
+  if (altPrimary) add(altPrimary)
+  add(primary)
+  add(primaryWhole)
+  add(noBrackets)
+  add(raw)
+  if (split.title) add(split.title)
+  if (split.altTitle) {
+    add(stripLyricsBrackets(split.altTitle))
+    add(stripLyricsNoise(split.altTitle, { keepVersions: true }))
+    add(split.altTitle)
+  }
+  add(stripLyricsNoise(unwrapLyricsBrackets(split.title || raw), { keepVersions: true }))
+  if (split.altTitle) {
+    add(stripLyricsNoise(unwrapLyricsBrackets(split.altTitle), { keepVersions: true }))
+  }
+  if (!split.title) add(primaryWhole.split(/\s+[-–—]\s+/)[0])
+
+  if (artist) {
+    const prefix = new RegExp('^' + escapeRegex(artist) + '\\s*[-–—:|]\\s*', 'i')
+    add(stripLyricsNoise(raw.replace(prefix, '')))
+    add(noBrackets.replace(prefix, ''))
+  }
+
+  return variants.slice(0, 10)
+}
+
+function lyricsArtistVariants(artist, splitArtist, splitAltArtist) {
+  const raw = normalizeLyricsText(artist)
+  const variants = []
+  const add = (value) => {
+    const clean = stripLyricsNoise(value, { keepVersions: true })
+    if (!clean) return
+    const key = lyricsKey(clean)
+    if (!key) return
+    if (!variants.some((item) => lyricsKey(item) === key)) variants.push(clean)
+  }
+
+  add(raw)
+  add(stripLyricsBrackets(raw))
+  add(raw.replace(LYRICS_FEAT_RE, ' '))
+  if (splitArtist) add(splitArtist)
+  if (splitAltArtist) add(splitAltArtist)
+
+  const first = raw.split(/\s*(?:,|&|\band\b|\bx\b|\bvs\.?\b)\s*/i)[0]
+  add(first)
+  add(stripLyricsBrackets(raw).split(/\s*(?:,|&|\band\b|\bx\b|\bvs\.?\b)\s*/i)[0])
+
+  return variants.slice(0, 8)
+}
+
+function tokenOverlap(left, right) {
+  const a = new Set(String(left || '').split(' ').filter((item) => item.length > 1))
+  const b = new Set(String(right || '').split(' ').filter((item) => item.length > 1))
+  if (!a.size || !b.size) return 0
+  let common = 0
+  for (const token of a) if (b.has(token)) common += 1
+  return common / Math.max(1, Math.min(a.size, b.size))
+}
+
+function scoreLyricsRecord(item, titleVariants, artistVariants, duration) {
+  if (!item || typeof item !== 'object') return null
+
+  const itemTitle = lyricsKey(item.trackName || item.name)
+  if (!itemTitle) return null
+
+  const titleKeys = titleVariants.map(lyricsKey).filter(Boolean)
+  const artistKeys = artistVariants.map(lyricsKey).filter(Boolean)
+
+  let titleScore = 0
+  for (const key of titleKeys) {
+    if (itemTitle === key) {
+      titleScore = Math.max(titleScore, 70)
+    } else if (itemTitle.startsWith(key + ' ') || itemTitle.endsWith(' ' + key)) {
+      titleScore = Math.max(titleScore, 55)
+    } else if (itemTitle.includes(key) || key.includes(itemTitle)) {
+      titleScore = Math.max(titleScore, 40)
+    } else {
+      const overlap = tokenOverlap(itemTitle, key)
+      if (overlap >= 0.9) titleScore = Math.max(titleScore, 48)
+      else if (overlap >= 0.7) titleScore = Math.max(titleScore, 34)
+      else if (overlap >= 0.55) titleScore = Math.max(titleScore, 22)
+    }
+  }
+
+  let artistScore = 0
+  for (const key of artistKeys) {
+    const itemArtist = lyricsKey(item.artistName)
+    if (!itemArtist) continue
+    if (itemArtist === key) artistScore = Math.max(artistScore, 32)
+    else if (itemArtist.includes(key) || key.includes(itemArtist)) artistScore = Math.max(artistScore, 22)
+    else {
+      const wanted = key.split(' ')[0]
+      const got = itemArtist.split(' ')[0]
+      if (wanted && got && (wanted === got || wanted.includes(got) || got.includes(wanted))) {
+        artistScore = Math.max(artistScore, 10)
+      }
+    }
+  }
+
+  let durationScore = 0
+  const wantedDuration = Number(duration) || 0
+  const actualDuration = Number(item.duration) || 0
+  if (wantedDuration && actualDuration) {
+    const diff = Math.abs(wantedDuration - actualDuration)
+    // Не подставляем текст другой версии/ремикса с сильно другой длительностью.
+    if (diff > Math.max(90, wantedDuration * 0.32)) return null
+    if (diff <= 2) durationScore = 26
+    else if (diff <= 6) durationScore = 18
+    else if (diff <= 15) durationScore = 10
+    else if (diff <= 35) durationScore = 4
+  }
+
+  let score = titleScore + artistScore + durationScore
+  if (item.syncedLyrics) score += 8
+  if (item.instrumental) score -= 90
+
+  return { score, artistScore, titleScore, durationScore }
+}
+
+async function lrclibFetch(pathname, params = {}) {
+  const url = new URL(LRCLIB_API + pathname)
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    url.searchParams.set(key, String(value))
+  }
+
+  const headers = {
+    'User-Agent': `SoundCloudMod/${app.getVersion()} (Electron desktop player)`,
+    Accept: 'application/json',
+  }
+
+  // Первый запрос через Chromium-стек иногда «просыпается» больше десяти секунд.
+  // Node-fetch отвечает сразу; при ошибке прокси/сети остаётся запасной путь.
+  let res
+  try {
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(7000) })
+  } catch (err) {
+    if (err && err.status) throw err
+    return httpRequest(url.toString(), { headers, timeout: 12000 })
+  }
+
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status} — ${url.toString().slice(0, 120)}`)
+    err.status = res.status
+    throw err
+  }
+
+  const text = await res.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
+}
+
+function mapLyricsRecord(data) {
+  return {
+    found: true,
+    source: 'LRCLIB',
+    id: data.id || null,
+    trackName: data.trackName || data.name || '',
+    artistName: data.artistName || '',
+    duration: Number(data.duration) || 0,
+    instrumental: Boolean(data.instrumental),
+    syncedLyrics: String(data.syncedLyrics || ''),
+    plainLyrics: String(data.plainLyrics || ''),
+  }
+}
+
+function buildLyricsQueries(titleVariants, artistVariants, versionTitle) {
+  const queries = []
+  const add = (value) => {
+    const clean = normalizeLyricsText(value)
+    const key = lyricsKey(clean)
+    if (!key) return
+    if (!queries.some((item) => lyricsKey(item) === key)) queries.push(clean)
+  }
+
+  const title = titleVariants[0] || ''
+  const artist = artistVariants[0] || ''
+  if (title && artist) {
+    add(`${artist} ${title}`)
+    add(`${title} ${artist}`)
+  }
+  if (title) add(title)
+  for (const variant of titleVariants.slice(1, 3)) {
+    if (!variant) continue
+    add(variant)
+    if (artist) add(`${artist} ${variant}`)
+  }
+  // Версия (Remix/Live/Cover) — только запасной вариант, когда оригинал не нашёлся.
+  if (artist && versionTitle) add(`${artist} ${versionTitle}`)
+
+  return queries.slice(0, 8)
+}
+
+function buildLyricsVersionQueries(artistVariants, versionTitle) {
+  const queries = []
+  const add = (value) => {
+    const clean = normalizeLyricsText(value)
+    const key = lyricsKey(clean)
+    if (!key) return
+    if (!queries.some((item) => lyricsKey(item) === key)) queries.push(clean)
+  }
+
+  const artist = artistVariants[0] || ''
+  if (artist && versionTitle) {
+    add(`${artist} ${versionTitle}`)
+    add(`${versionTitle} ${artist}`)
+  }
+  add(versionTitle)
+  return queries.slice(0, 4)
+}
+
+async function findLyrics(title, artist, duration) {
+  const split = splitArtistFromTitle(title, artist)
+  const titleVariants = lyricsTitleVariants(title, artist)
+  const artistVariants = lyricsArtistVariants(artist, split.artist, split.altArtist)
+  const versionSources = []
+  if (split.title) versionSources.push(split.title)
+  if (split.altTitle) versionSources.push(split.altTitle)
+  if (!versionSources.length) versionSources.push(title)
+  const versionTitles = []
+  for (const source of versionSources) {
+    const clean = stripLyricsNoise(unwrapLyricsBrackets(source), { keepVersions: true })
+    const key = lyricsKey(clean)
+    if (!key) continue
+    if (!versionTitles.some((item) => lyricsKey(item) === key)) versionTitles.push(clean)
+  }
+  if (!titleVariants.length) return { found: false, instrumental: false }
+
+  let networkError = null
+  let instrumental = false
+
+  const primaryPairs = []
+  const versionPairs = []
+  const addPair = (list, trackName, artistName) => {
+    if (!trackName || !artistName) return
+    const key = lyricsKey(trackName) + '\u0001' + lyricsKey(artistName)
+    if (list.some((item) => item.key === key)) return
+    list.push({ trackName, artistName, key })
+  }
+
+  // Первые два варианта названия и три варианта исполнителя покрывают
+  // как «Artist - Track», так и «Track - Artist» без лишних запросов.
+  for (let i = 0; i < Math.min(2, titleVariants.length); i++) {
+    for (let j = 0; j < Math.min(3, artistVariants.length); j++) {
+      addPair(primaryPairs, titleVariants[i], artistVariants[j])
+    }
+  }
+  for (const versionTitle of versionTitles) {
+    if (lyricsKey(versionTitle) === lyricsKey(titleVariants[0])) continue
+    addPair(versionPairs, versionTitle, artistVariants[0])
+    addPair(versionPairs, versionTitle, artistVariants[1])
+    addPair(versionPairs, versionTitle, artistVariants[2])
+  }
+
+  const tryExact = async (pairs) => {
+    for (const pair of pairs.slice(0, 6)) {
+      const attempts = []
+      if (duration) {
+        attempts.push({
+          track_name: pair.trackName,
+          artist_name: pair.artistName,
+          duration,
+        })
+      }
+      attempts.push({ track_name: pair.trackName, artist_name: pair.artistName })
+
+      for (const params of attempts) {
+        try {
+          const data = await lrclibFetch('/get', params)
+          if (!data || typeof data !== 'object') continue
+          if (data.instrumental) instrumental = true
+          if (!data.syncedLyrics && !data.plainLyrics) continue
+
+          const scored = scoreLyricsRecord(data, titleVariants, artistVariants, duration)
+          if (!scored || scored.titleScore < 30) continue
+          return data
+        } catch (err) {
+          if (err.status !== 404) networkError = err
+        }
+      }
+    }
+    return null
+  }
+
+  // 1. Точный поиск по очищенному названию/исполнителю/длительности.
+  // Версию (Remix/Live/Cover) сюда не подмешиваем: сначала ищем оригинал.
+  const exact = await tryExact(primaryPairs)
+  if (exact) return mapLyricsRecord(exact)
+
+  // 2. Нечёткий поиск: SoundCloud часто добавляет к названию feat./remix/скобки.
+  let best = null
+  let bestWeight = 0
+  let bestDiff = Infinity
+  const consider = (item) => {
+    if (!item || typeof item !== 'object') return
+    if (item.instrumental) {
+      instrumental = true
+      return
+    }
+    if (!item.syncedLyrics && !item.plainLyrics) return
+
+    const scored = scoreLyricsRecord(item, titleVariants, artistVariants, duration)
+    if (!scored || scored.titleScore < 22 || scored.score < 55) return
+
+    const wanted = Number(duration) || 0
+    const actual = Number(item.duration) || 0
+    const diff = wanted && actual ? Math.abs(wanted - actual) : 999
+
+    // Если исполнитель вообще не совпал, берём только очень точное название
+    // и, когда длина известна, почти совпадающую длительность.
+    if (artistVariants.length && scored.artistScore === 0) {
+      if (scored.titleScore < 70) return
+      if (wanted && actual && diff > 6) return
+    }
+
+    // Синхронизированный текст важнее: он даёт караоке-подсветку.
+    const weight = scored.score + (item.syncedLyrics ? 18 : 0)
+
+    if (
+      !best ||
+      weight > bestWeight ||
+      (weight === bestWeight && diff < bestDiff)
+    ) {
+      best = item
+      bestWeight = weight
+      bestDiff = diff
+    }
+  }
+
+  const searched = new Set()
+  const search = async (queries) => {
+    for (const query of queries) {
+      const queryKey = lyricsKey(query)
+      if (!queryKey || searched.has(queryKey)) continue
+      searched.add(queryKey)
+
+      let list
+      try {
+        // /api/search?q=... ищет и по названию, и по исполнителю; часто находит
+        // трек даже когда SoundCloud-название забито рекламными приставками.
+        list = await lrclibFetch('/search', { q: query })
+      } catch (err) {
+        if (err.status !== 404) networkError = err
+        continue
+      }
+      if (!Array.isArray(list)) continue
+      for (const item of list) consider(item)
+    }
+  }
+
+  await search(buildLyricsQueries(titleVariants, artistVariants, ''))
+  if (best) return mapLyricsRecord(best)
+
+  if (primaryPairs[0]) {
+    try {
+      const list = await lrclibFetch('/search', {
+        track_name: primaryPairs[0].trackName,
+        artist_name: primaryPairs[0].artistName,
+      })
+      if (Array.isArray(list)) for (const item of list) consider(item)
+    } catch (err) {
+      if (err.status !== 404) networkError = err
+    }
+  }
+
+  if (best) return mapLyricsRecord(best)
+
+  // 3. Оригинала нет — только теперь пробуем версию из скобок/названия.
+  const versionExact = await tryExact(versionPairs)
+  if (versionExact) return mapLyricsRecord(versionExact)
+
+  const versionQueries = []
+  for (const versionTitle of versionTitles) {
+    if (lyricsKey(versionTitle) === lyricsKey(titleVariants[0])) continue
+    versionQueries.push(...buildLyricsVersionQueries(artistVariants, versionTitle))
+  }
+  if (versionQueries.length) await search(versionQueries)
+
+  if (best) return mapLyricsRecord(best)
+  if (networkError) throw networkError
+  return { found: false, instrumental }
+}
+
+
+
+const CLIENT_ID_PATTERNS = [
+  /client_id\s*[:=]\s*["']([a-zA-Z0-9]{32})["']/,
+  /"client_id"\s*:\s*"([a-zA-Z0-9]{32})"/,
+  /[?&]client_id=([a-zA-Z0-9]{32})/,
+]
+
+function findClientId(text) {
+  if (!text) return null
+  for (const re of CLIENT_ID_PATTERNS) {
+    const match = text.match(re)
+    if (match) return match[1]
+  }
+  return null
+}
+
+async function scrapeClientId() {
+  const html = await httpGet('https://soundcloud.com/', { json: false })
+  const direct = findClientId(html)
+  if (direct) return direct
+
+  const scripts = Array.from(html.matchAll(/<script[^>]+src="([^"]+\.js)"/g))
+    .map((m) => m[1])
+    .filter((src) => /sndcdn\.com/.test(src))
+
+  // client_id живёт в JS-бандлах, свежие обычно в конце списка
+  for (const src of scripts.slice(-10).reverse()) {
+    try {
+      const js = await httpGet(src, { json: false })
+      const id = findClientId(js)
+      if (id) return id
+    } catch {}
+  }
+
+  throw new Error('Не удалось получить client_id автоматически')
+}
+
+async function getClientId(force = false) {
+  if (!force && clientIdCache) return clientIdCache
+  clientIdCache = ''
+  const id = await scrapeClientId()
+  clientIdCache = id
+  return id
+}
+
+async function apiGet(pathOrUrl, retried = false) {
+  const base = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : API + pathOrUrl
+  const cid = await getClientId()
+  const url = withParam(base, 'client_id', cid)
+  try {
+    return await httpGet(url)
+  } catch (err) {
+    if (!retried && (err.status === 401 || err.status === 403)) {
+      clientIdCache = ''
+      return apiGet(pathOrUrl, true)
+    }
+    throw err
+  }
+}
+
+/* -------------------------------------------------------------- soundcloud */
+
+function artworkOf(track) {
+  const raw = track.artwork_url || (track.user && track.user.avatar_url) || ''
+  return raw ? raw.replace('-large.', '-t500x500.') : ''
+}
+
+function mapTrack(track) {
+  if (!track || !track.id) return null
+
+  const transcodings = (track.media && track.media.transcodings) || []
+  const encryptedOnly =
+    transcodings.length > 0 &&
+    transcodings.every((item) =>
+      /encrypted/i.test(String(item.format && item.format.protocol)),
+    )
+
+  return {
+    id: track.id,
+    title: track.title || 'Без названия',
+    user: (track.user && track.user.username) || 'Неизвестный автор',
+    userId: (track.user && track.user.id) || track.user_id || 0,
+    userPermalink: (track.user && track.user.permalink_url) || '',
+    permalink: track.permalink_url || '',
+    artwork: artworkOf(track),
+    duration: track.duration || 0,
+    plays: track.playback_count || 0,
+    likes: track.likes_count || 0,
+    reposts: track.reposts_count || 0,
+    comments: track.comment_count || 0,
+    genre: track.genre || '',
+    createdAt: track.created_at || track.display_date || '',
+    policy: track.policy || 'ALLOW',
+    streamable: track.streamable !== false,
+    goPlus: track.policy === 'BLOCK' || encryptedOnly,
+  }
+}
+
+function mapPlaylist(playlist) {
+  if (!playlist || !playlist.id) return null
+  return {
+    id: playlist.id,
+    title: playlist.title || 'Без названия',
+    user: (playlist.user && playlist.user.username) || 'Неизвестный автор',
+    userId: (playlist.user && playlist.user.id) || playlist.user_id || 0,
+    artwork: artworkOf({
+      artwork_url: playlist.artwork_url,
+      user: playlist.user,
+    }),
+    trackCount: playlist.track_count || (playlist.tracks && playlist.tracks.length) || 0,
+    createdAt: playlist.created_at || playlist.display_date || '',
+    permalink: playlist.permalink_url || '',
+    isAlbum: Boolean(
+      playlist.is_album ||
+        playlist.set_type === 'album' ||
+        playlist.kind === 'album',
+    ),
+  }
+}
+
+// Элемент ленты SoundCloud: обычный трек или репост. Для репоста важно
+// сохранить автора оригинала и владельца профиля отдельно.
+function mapFeedItem(item, forceRepost = false) {
+  if (!item) return null
+  const origin =
+    item.origin &&
+    (item.origin.kind === 'track' || item.origin.title || item.origin.permalink_url)
+      ? item.origin
+      : null
+  const rawTrack =
+    item.track ||
+    origin ||
+    (item.kind === 'track' ||
+    item.type === 'track' ||
+    (item.id && (item.title || item.permalink_url))
+      ? item
+      : null)
+  if (!rawTrack) return null
+
+  const track = mapTrack(rawTrack)
+  if (!track) return null
+
+  const actor = item.user || item.origin || null
+  const originalUser = rawTrack.user || null
+  const repost =
+    forceRepost ||
+    /repost/i.test(String(item.type || item.kind || '')) ||
+    Boolean(
+      actor &&
+        originalUser &&
+        actor.id &&
+        originalUser.id &&
+        String(actor.id) !== String(originalUser.id),
+    )
+
+  return {
+    ...track,
+    feedAt: item.created_at || item.display_date || track.createdAt || '',
+    feedType: item.type || item.kind || 'track',
+    repostBy: repost ? (actor && actor.username) || '' : '',
+    repostById: repost ? (actor && actor.id) || 0 : 0,
+  }
+}
+
+function mapUser(user) {
+  if (!user || !user.id) return null
+  const visuals =
+    user.visuals && Array.isArray(user.visuals.visuals) ? user.visuals.visuals : []
+  return {
+    id: user.id,
+    username: user.username || '',
+    name: user.full_name || user.username || '',
+    permalink: user.permalink_url || '',
+    avatar: String(user.avatar_url || '').replace('-large.', '-t500x500.'),
+    banner: (visuals[0] && visuals[0].visual_url) || '',
+    description: user.description || '',
+    verified: Boolean(user.verified),
+    followers: user.followers_count || 0,
+    followings: user.followings_count || 0,
+    tracks: user.track_count || 0,
+    likes: user.likes_count || 0,
+    city: user.city || '',
+    country: user.country_code || '',
+  }
+}
+
+function normalizeProfileInput(input) {
+  let value = String(input || '').trim()
+  if (!value) throw new Error('Укажи ссылку на профиль или ник')
+  if (/^https?:\/\//i.test(value)) return value
+  value = value.replace(/^@+/, '').replace(/\/+$/, '')
+  return 'https://soundcloud.com/' + encodeURIComponent(value)
+}
+
+/* ------------------------------------------------------- вход в SoundCloud */
+
+let loginWindow = null
+
+function accountToken() {
+  return config.account && config.account.token ? String(config.account.token) : ''
+}
+
+// Токен не должен попадать в renderer — наружу отдаём только флаг входа.
+function publicAccount(account = config.account) {
+  if (!account) return null
+  const { token, ...rest } = account
+  return { ...rest, authenticated: Boolean(token) }
+}
+
+function cleanToken(value) {
+  let token = String(value || '').trim()
+  try {
+    token = decodeURIComponent(token)
+  } catch {}
+  return token.replace(/^OAuth\s+/i, '').replace(/^["']|["']$/g, '').trim()
+}
+
+function extractToken(text) {
+  const raw = String(text || '')
+  if (!raw) return ''
+  let value = raw
+  try {
+    value = decodeURIComponent(raw)
+  } catch {}
+
+  const patterns = [
+    /(?:oauth_token|access_token)["']?\s*[:=]\s*["']?([A-Za-z0-9._~-]{20,})/i,
+    /(?:^|[?&;,\s])oauth_token=([A-Za-z0-9._~-]{20,})/i,
+  ]
+  for (const re of patterns) {
+    const match = value.match(re)
+    if (match) return cleanToken(match[1])
+  }
+  return ''
+}
+
+async function readLoginToken(browserWindow) {
+  const session = browserWindow.webContents.session
+  const cookies = await session.cookies.get({})
+
+  const named = cookies.find((cookie) => /^oauth_token$/i.test(cookie.name))
+  if (named && named.value) return cleanToken(named.value)
+
+  for (const cookie of cookies) {
+    if (!/token|oauth/i.test(cookie.name)) continue
+    const token = extractToken(cookie.value)
+    if (token) return token
+    if (/^[A-Za-z0-9._~-]{24,}$/.test(cleanToken(cookie.value))) return cleanToken(cookie.value)
+  }
+
+  try {
+    const items = await browserWindow.webContents.executeJavaScript(`(() => {
+      const out = []
+      const scan = (store, area) => {
+        try {
+          for (let i = 0; i < store.length; i++) {
+            const key = store.key(i)
+            const value = String(store.getItem(key) || '')
+            if (/token|oauth/i.test(key) || /oauth_token|access_token/i.test(value)) {
+              out.push({ area, key, value })
+            }
+          }
+        } catch {}
+      }
+      scan(localStorage, 'local')
+      scan(sessionStorage, 'session')
+      return out
+    })()`)
+
+    for (const item of items || []) {
+      const token = extractToken(item.value)
+      if (token) return token
+      if (/oauth_token/i.test(item.key || '') && /^[A-Za-z0-9._~-]{24,}$/.test(cleanToken(item.value))) {
+        return cleanToken(item.value)
+      }
+    }
+  } catch {}
+
+  return ''
+}
+
+async function fetchMe(token) {
+  const cid = await getClientId()
+  const url = withParam(API + '/me', 'client_id', cid)
+  const me = await httpRequest(url, { headers: { Authorization: 'OAuth ' + token } })
+  if (!me || !me.id) throw new Error('SoundCloud не подтвердил вход')
+  return me
+}
+
+async function openSoundCloudLogin() {
+  if (loginWindow && !loginWindow.isDestroyed()) {
+    loginWindow.focus()
+    throw new Error('Окно входа уже открыто')
+  }
+
+  loginWindow = new BrowserWindow({
+    parent: win || undefined,
+    modal: Boolean(win),
+    width: 520,
+    height: 760,
+    minWidth: 420,
+    minHeight: 560,
+    title: 'Вход в SoundCloud',
+    icon: ICON_PNG,
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: 'persist:soundcloud-auth',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  loginWindow.setMenuBarVisibility(false)
+  loginWindow.webContents.setUserAgent(UA)
+
+  const current = loginWindow
+  try {
+    await current.loadURL('https://soundcloud.com/signin')
+  } catch {
+    try {
+      await current.loadURL('https://secure.soundcloud.com/signin')
+    } catch {}
+  }
+
+  const started = Date.now()
+  let closed = false
+  current.once('closed', () => {
+    closed = true
+  })
+
+  while (!closed && !current.isDestroyed() && Date.now() - started < 5 * 60 * 1000) {
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    if (closed || current.isDestroyed()) break
+
+    const token = await readLoginToken(current)
+    if (!token) continue
+
+    try {
+      const me = await fetchMe(token)
+      const account = mapUser(me)
+      if (!account) continue
+      saveConfig({ account: { ...account, token } })
+      try {
+        current.close()
+      } catch {}
+      loginWindow = null
+      return publicAccount()
+    } catch {}
+  }
+
+  try {
+    if (!current.isDestroyed()) current.close()
+  } catch {}
+  loginWindow = null
+  throw new Error('Вход не завершён — попробуй ещё раз')
+}
+
+async function apiAuth(pathOrUrl, options = {}) {
+  const token = accountToken()
+  if (!token) throw new Error('Войди в SoundCloud, чтобы ставить лайки')
+
+  const method = options.method || 'GET'
+  const base = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : API + pathOrUrl
+  const cid = await getClientId()
+  const url = withParam(base, 'client_id', cid)
+  const sendsBody = method === 'POST' || method === 'PUT'
+
+  return httpRequest(url, {
+    method,
+    headers: {
+      Authorization: 'OAuth ' + token,
+      ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: sendsBody ? options.body || '{}' : undefined,
+  })
+}
+
+function dropAccountToken() {
+  if (!config.account || !config.account.token) return
+  const { token, ...rest } = config.account
+  saveConfig({ account: rest })
+}
+
+async function currentUserId() {
+  if (config.account && config.account.id) return config.account.id
+  const me = await fetchMe(accountToken())
+  return me.id
+}
+
+/* -------------------------------------------------- лайки в браузерном окне */
+
+// SoundCloud прикрыт антиботом DataDome: он пропускает GET-запросы,
+// но отвечает 403 на PUT/DELETE из главного процесса. Запрос на изменение
+// лайка делаем из скрытого окна на soundcloud.com — у него есть cookie
+// сессии и полноценный браузерный контекст.
+
+let writeWindow = null
+let writeWindowFull = false
+
+async function getWriteWindow({ full = writeWindowFull } = {}) {
+  if (writeWindow && !writeWindow.isDestroyed() && full === writeWindowFull) return writeWindow
+
+  closeWriteWindow()
+  writeWindowFull = full
+
+  writeWindow = new BrowserWindow({
+    show: false,
+    width: 420,
+    height: 320,
+    webPreferences: {
+      partition: 'persist:soundcloud-auth',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  })
+  writeWindow.webContents.setUserAgent(UA)
+  writeWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  writeWindow.on('closed', () => {
+    writeWindow = null
+  })
+
+  // Лёгкая страница того же домена: нужен только origin soundcloud.com,
+  // cookie сессии и запущенный антибот-скрипт. Полная SPA грузится долго.
+  const page = full ? 'https://soundcloud.com/' : 'https://soundcloud.com/robots.txt'
+  await writeWindow.loadURL(page)
+  await new Promise((resolve) => setTimeout(resolve, full ? 1000 : 250))
+  return writeWindow
+}
+
+function closeWriteWindow() {
+  try {
+    if (writeWindow && !writeWindow.isDestroyed()) writeWindow.destroy()
+  } catch {}
+  writeWindow = null
+  writeWindowFull = false
+}
+
+async function writeRequestInBrowser(method, url, token, options = {}) {
+  const target = await getWriteWindow(options)
+
+  const script = `(async () => {
+    try {
+      const res = await fetch(${JSON.stringify(url)}, {
+        method: ${JSON.stringify(method)},
+        credentials: 'include',
+        headers: {
+          Authorization: 'OAuth ' + ${JSON.stringify(token)},
+          'Content-Type': 'application/json',
+        },
+        body: ${method === 'PUT' || method === 'POST' ? "'{}'" : 'undefined'},
+      })
+      let text = ''
+      try { text = await res.text() } catch {}
+      return { ok: res.ok, status: res.status, body: String(text || '').slice(0, 300) }
+    } catch (err) {
+      return { ok: false, status: 0, error: String((err && err.message) || err) }
+    }
+  })()`
+
+  return target.webContents.executeJavaScript(script, true)
+}
+
+// SoundCloud больше не отдаёт user_favorite в ответе на трек, поэтому
+// статус лайка читаем из списка лайкнутых треков (новые идут первыми).
+async function likedTrackIds(maxPages = 5, stopAt = null) {
+  const ids = []
+  let next = `/me/track_likes/ids?limit=200`
+
+  for (let page = 0; page < maxPages && next; page++) {
+    const data = await apiAuth(next)
+    const list = Array.isArray(data)
+      ? data
+      : (data && (data.collection || data.ids || data.track_likes)) || []
+
+    for (const item of list) {
+      const id = String(item && (item.id || item.track_id) || item)
+      ids.push(id)
+      if (stopAt && id === String(stopAt)) return ids
+    }
+
+    next = !Array.isArray(data) && data && data.next_href ? data.next_href : null
+  }
+
+  return ids
+}
+
+async function fetchLikeStatus(trackId) {
+  if (!accountToken()) return { authenticated: false, liked: false }
+
+  try {
+    const ids = await likedTrackIds(5, trackId)
+    return { authenticated: true, liked: ids.includes(String(trackId)) }
+  } catch (err) {
+    if (err.status === 401 || err.status === 403) {
+      try {
+        await fetchMe(accountToken())
+      } catch {
+        dropAccountToken()
+        return { authenticated: false, liked: false }
+      }
+    }
+    return { authenticated: Boolean(accountToken()), liked: false }
+  }
+}
+
+async function setLike(trackId, liked) {
+  if (!accountToken()) throw new Error('Войди в SoundCloud, чтобы ставить лайки')
+
+  const token = accountToken()
+  const userId = await currentUserId()
+  const cid = await getClientId()
+  const method = liked ? 'PUT' : 'DELETE'
+  const url = `${API}/users/${userId}/track_likes/${trackId}?client_id=${cid}`
+
+  // Основной путь — запрос из браузерного окна на soundcloud.com.
+  // Иначе антибот SoundCloud (DataDome) отвечает 403 на PUT/DELETE
+  // из главного процесса, хотя GET-запросы проходят.
+  let status = 0
+  let browserError = null
+
+  try {
+    let result = await writeRequestInBrowser(method, url, token)
+
+    // Окно могло «протухнуть» по антибот-cookie — перезагружаем и пробуем снова.
+    if (result && result.status === 403) {
+      closeWriteWindow()
+      result = await writeRequestInBrowser(method, url, token, { full: true })
+    }
+
+    if (result && result.ok) {
+      const confirmed = await likeApplied(trackId, liked)
+      if (confirmed) {
+        // Если пришлось поднимать тяжёлую страницу — в следующий раз снова лёгкая.
+        if (writeWindowFull) closeWriteWindow()
+        return { ok: true, liked }
+      }
+      throw new Error('SoundCloud не подтвердил изменение лайка')
+    }
+
+    status = (result && result.status) || 0
+    browserError = (result && (result.body || result.error)) || null
+  } catch (err) {
+    if (err && /не подтвердил/.test(err.message)) throw err
+    browserError = (err && err.message) || browserError
+  }
+
+  if (status === 401 || status === 403) {
+    try {
+      await fetchMe(token)
+    } catch {
+      dropAccountToken()
+      throw new Error('SoundCloud отклонил запрос — войди в аккаунт заново')
+    }
+    throw new Error('SoundCloud заблокировал запрос — попробуй ещё раз')
+  }
+
+  if (status === 400 || status === 404 || status === 422) {
+    throw new Error('SoundCloud не принял лайк — попробуй ещё раз')
+  }
+
+  if (browserError) console.warn('[like]', method, status, browserError)
+  throw new Error('Не удалось изменить лайк в SoundCloud')
+}
+
+// Проверяем, что SoundCloud действительно применил изменение,
+// прежде чем обновлять интерфейс.
+async function likeApplied(trackId, liked) {
+  const delays = [500, 1100, 1900]
+  for (const delay of delays) {
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    try {
+      const ids = await likedTrackIds(2, trackId)
+      if (ids.includes(String(trackId)) === Boolean(liked)) return true
+    } catch {}
+  }
+  return false
+}
+
+/* ------------------------------------------------------------- подписки */
+
+async function userTracks(userId, offset = 0, limit = 30, cursor = '') {
+  const data = await apiGet(
+    cursor || `/users/${userId}/tracks?limit=${limit}&offset=${offset}&linked_partitioning=1`,
+  )
+  return {
+    tracks: (data.collection || []).map(mapTrack).filter(Boolean),
+    next: Boolean(data.next_href),
+    nextHref: data.next_href || '',
+    offset,
+  }
+}
+
+async function userLikesPage(userId, offset = 0, limit = 3, cursor = '') {
+  const data = await apiGet(
+    cursor || `/users/${userId}/likes?limit=${limit}&offset=${offset}&linked_partitioning=1`,
+  )
+  return {
+    tracks: (data.collection || [])
+      .map((item) => mapTrack(item && item.track ? item.track : item))
+      .filter(Boolean),
+    next: Boolean(data.next_href),
+    nextHref: data.next_href || '',
+    offset,
+  }
+}
+
+async function userFollowPage(userId, kind, offset = 0, limit = 3, cursor = '') {
+  const data = await apiGet(
+    cursor || `/users/${userId}/${kind}?limit=${limit}&offset=${offset}&linked_partitioning=1`,
+  )
+  return {
+    users: (data.collection || [])
+      .map((item) => mapUser(item && item.user ? item.user : item))
+      .filter(Boolean),
+    next: Boolean(data.next_href),
+    nextHref: data.next_href || '',
+    offset,
+  }
+}
+
+async function userPlaylistsPage(userId, offset = 0, limit = 30, cursor = '') {
+  const data = await apiGet(
+    cursor || `/users/${userId}/playlists?limit=${limit}&offset=${offset}&linked_partitioning=1`,
+  )
+  return {
+    playlists: (data.collection || []).map(mapPlaylist).filter(Boolean),
+    next: Boolean(data.next_href),
+    nextHref: data.next_href || '',
+    offset,
+  }
+}
+
+// Лента профиля: треки и репосты в одном потоке. stream/users отдаёт
+// активности, users/:id/reposts — только репосты; если stream недоступен,
+// аккуратно откатываемся к списку треков.
+async function userFeedPage(userId, offset = 0, limit = 20, cursor = '') {
+  try {
+    const data = await apiGet(
+      cursor || `/stream/users/${userId}?limit=${limit}&offset=${offset}&linked_partitioning=1`,
+    )
+    return {
+      items: (data.collection || []).map((item) => mapFeedItem(item)).filter(Boolean),
+      next: Boolean(data.next_href),
+      nextHref: data.next_href || '',
+      offset,
+    }
+  } catch (err) {
+    if (cursor) throw err
+    const page = await userTracks(userId, offset, limit)
+    return {
+      items: page.tracks.map((track) => ({
+        ...track,
+        feedAt: track.createdAt,
+        feedType: 'track',
+      })),
+      next: page.next,
+      nextHref: page.nextHref,
+      offset,
+    }
+  }
+}
+
+async function followedIdsSafe() {
+  if (!accountToken()) return null
+  try {
+    return await followedUserIds(10)
+  } catch {
+    return null
+  }
+}
+
+function markFollowing(users, ids) {
+  if (!ids) return users
+  return users.map((user) => ({
+    ...user,
+    following: ids.has(String(user.id)),
+  }))
+}
+
+// Проверка подписки: список тех, на кого подписан текущий аккаунт.
+// Эндпоинт followers/followed_by отдаёт не то, что нужно (взаимные подписки),
+// поэтому сверяемся с users/{me}/followings/ids.
+async function followedUserIds(maxPages = 10) {
+  const me = await currentUserId()
+  const ids = new Set()
+  let next = `/users/${me}/followings/ids?limit=200`
+
+  for (let page = 0; page < maxPages && next; page++) {
+    const data = await apiAuth(next)
+    const list = Array.isArray(data) ? data : (data && data.collection) || []
+
+    for (const item of list) {
+      const id = String((item && item.id) || item)
+      if (id) ids.add(id)
+    }
+
+    next = !Array.isArray(data) && data && data.next_href ? data.next_href : null
+  }
+
+  return ids
+}
+
+async function followsUser(userId) {
+  if (!accountToken()) return false
+  try {
+    const ids = await followedUserIds(10)
+    return ids.has(String(userId))
+  } catch {
+    return false
+  }
+}
+
+async function followApplied(userId, following) {
+  const delays = [400, 900, 1600]
+  for (const delay of delays) {
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    try {
+      if ((await followsUser(userId)) === Boolean(following)) return true
+    } catch {}
+  }
+  return false
+}
+
+// SoundCloud подписывает PUT /me/followings/:id параметром signature.
+// Алгоритм вытащен из веб-клиента: version + secret + client_id + secret +
+// target_id + my_id + фрагмент User-Agent, затем 24-битный rolling-хеш.
+//
+// Это публичная соль веб-клиента SoundCloud, а не пользовательский токен.
+// При необходимости её можно переопределить через SC_FOLLOWS_SIGNATURE_SECRET.
+const FOLLOWS_SIGNATURE_VERSION = '1'
+const FOLLOWS_SIGNATURE_SECRET =
+  process.env.SC_FOLLOWS_SIGNATURE_SECRET || '5Dpr3ubBw8LFtbvQcd4Hx6hU'
+
+function followSignature(myId, targetId, clientId) {
+  const agent = UA.split(/[ /]/)
+  const tail = agent[agent[0].length % agent.length] || ''
+  const source =
+    FOLLOWS_SIGNATURE_VERSION +
+    FOLLOWS_SIGNATURE_SECRET +
+    clientId +
+    FOLLOWS_SIGNATURE_SECRET +
+    targetId +
+    myId +
+    tail
+  const bytes = Buffer.from(source, 'utf8').toString('latin1')
+
+  let hash = 7996111
+  for (let index = 0; index < bytes.length; index++) {
+    hash = (hash >> 1) + ((1 & hash) << 23)
+    hash += bytes.charCodeAt(index)
+    hash &= 16777215
+  }
+
+  return FOLLOWS_SIGNATURE_VERSION + ':' + hash.toString(16)
+}
+
+async function setFollow(userId, following) {
+  if (!accountToken()) throw new Error('Войди в SoundCloud, чтобы подписываться')
+
+  const token = accountToken()
+  const myId = await currentUserId()
+  const cid = await getClientId()
+  const method = following ? 'POST' : 'DELETE'
+  let url = `${API}/me/followings/${userId}?client_id=${cid}`
+
+  if (following) {
+    url += '&signature=' + encodeURIComponent(followSignature(myId, userId, cid))
+  }
+
+  // Как и лайки, подписка меняется из браузерного окна — иначе DataDome
+  // отвечает 403 на PUT/DELETE из главного процесса.
+  let status = 0
+  let browserError = null
+
+  try {
+    let result = await writeRequestInBrowser(method, url, token)
+
+    if (result && result.status === 403) {
+      closeWriteWindow()
+      result = await writeRequestInBrowser(method, url, token, { full: true })
+    }
+
+    if (result && result.ok) {
+      const confirmed = await followApplied(userId, following)
+      if (confirmed) {
+        if (writeWindowFull) closeWriteWindow()
+        return { ok: true, following: Boolean(following) }
+      }
+      throw new Error('SoundCloud не подтвердил изменение подписки')
+    }
+
+    status = (result && result.status) || 0
+    browserError = (result && (result.body || result.error)) || null
+  } catch (err) {
+    if (err && /не подтвердил/.test(err.message)) throw err
+    browserError = (err && err.message) || browserError
+  }
+
+  if (status === 401 || status === 403) {
+    try {
+      await fetchMe(token)
+    } catch {
+      dropAccountToken()
+      throw new Error('SoundCloud отклонил запрос — войди в аккаунт заново')
+    }
+    throw new Error('SoundCloud заблокировал запрос — попробуй ещё раз')
+  }
+
+  if (status === 400 || status === 404 || status === 422) {
+    throw new Error('SoundCloud не принял подписку — попробуй ещё раз')
+  }
+
+  if (browserError) console.warn('[follow]', method, status, browserError)
+  throw new Error('Не удалось изменить подписку в SoundCloud')
+}
+
+// Репост трека. Эндпоинт не документирован, поэтому меняем через браузерное
+// окно и не считаем успех критичным для интерфейса.
+async function setTrackRepost(trackId, reposted) {
+  if (!accountToken()) throw new Error('Войди в SoundCloud, чтобы делать репосты')
+
+  const token = accountToken()
+  const cid = await getClientId()
+  const method = reposted ? 'PUT' : 'DELETE'
+  const url = `${API}/me/track_reposts/${trackId}?client_id=${cid}`
+
+  let result = await writeRequestInBrowser(method, url, token)
+  if (result && result.status === 403) {
+    closeWriteWindow()
+    result = await writeRequestInBrowser(method, url, token, { full: true })
+  }
+
+  if (result && result.ok) {
+    if (writeWindowFull) closeWriteWindow()
+    return { ok: true, reposted: Boolean(reposted) }
+  }
+
+  const status = (result && result.status) || 0
+  if (status === 401 || status === 403) {
+    throw new Error('SoundCloud заблокировал репост — войди в аккаунт заново')
+  }
+  throw new Error('SoundCloud не принял репост — попробуй ещё раз')
+}
+
+/* --------------------------------------------------------------- моя волна */
+
+const WAVE_SEEDS = 6
+const WAVE_TARGET = 60
+const WAVE_TTL = 10 * 60 * 1000
+
+function isPlayable(track) {
+  return Boolean(track) && track.streamable !== false && track.policy !== 'BLOCK' && !track.goPlus
+}
+
+async function filterPlayable(tracks) {
+  const result = []
+
+  for (let index = 0; index < tracks.length; index += 50) {
+    const batch = tracks.slice(index, index + 50)
+    let full = []
+    try {
+      full = await tracksByIds(batch.map((track) => track.id))
+    } catch {}
+
+    const byId = new Map(full.map((track) => [String(track.id), track]))
+
+    for (const track of batch) {
+      const raw = byId.get(String(track.id))
+      if (!raw) {
+        result.push(track)
+        continue
+      }
+
+      const transcodings = (raw.media && raw.media.transcodings) || []
+      const encryptedOnly =
+        transcodings.length > 0 &&
+        transcodings.every((item) =>
+          /encrypted/i.test(String(item.format && item.format.protocol)),
+        )
+
+      if (raw.policy === 'BLOCK' || raw.streamable === false || encryptedOnly) continue
+      result.push(track)
+    }
+  }
+
+  return result
+}
+
+function shuffleList(list) {
+  const out = list.slice()
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = out[i]
+    out[i] = out[j]
+    out[j] = tmp
+  }
+  return out
+}
+
+function collectionOf(data) {
+  if (!data) return []
+  if (Array.isArray(data)) return data
+  if (Array.isArray(data.collection)) return data.collection
+  if (Array.isArray(data.tracks)) return data.tracks
+  if (Array.isArray(data.related_tracks)) return data.related_tracks
+  return []
+}
+
+async function tracksByIds(ids) {
+  const clean = ids
+    .map((value) => Number(value))
+    .filter((value) => Number.isFinite(value) && value > 0)
+    .slice(0, 50)
+  if (!clean.length) return []
+  const data = await apiGet(`/tracks?ids=${clean.join(',')}`)
+  return collectionOf(data)
+}
+
+async function relatedTracks(trackId, limit = 30) {
+  const attempts = [
+    `/tracks/${trackId}/related?limit=${limit}&offset=0&linked_partitioning=1`,
+    `/stations/soundcloud:track-stations:${trackId}?limit=${limit}`,
+    `/stations/soundcloud:track-stations:${trackId}/tracks?limit=${limit}`,
+  ]
+
+  for (const path of attempts) {
+    try {
+      const data = await apiGet(path)
+      let list = collectionOf(data)
+      if (list.length && typeof list[0] === 'number') list = await tracksByIds(list)
+      const tracks = list
+        .map((item) => mapTrack(item && item.track ? item.track : item))
+        .filter(Boolean)
+      if (tracks.length) return tracks
+    } catch {}
+  }
+
+  return []
+}
+
+async function loadLikedTracks(userId, max = 100) {
+  const result = []
+  const seen = new Set()
+
+  for (let offset = 0; offset < max; offset += 50) {
+    const data = await apiGet(
+      `/users/${userId}/likes?limit=50&offset=${offset}&linked_partitioning=1`,
+    )
+    const page = (data.collection || [])
+      .map((item) => mapTrack(item && item.track ? item.track : null))
+      .filter(Boolean)
+
+    for (const track of page) {
+      const key = String(track.id)
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(track)
+    }
+
+    if (!data.next_href || page.length < 50) break
+  }
+
+  return result
+}
+
+async function buildMyWave(userId, force = false) {
+  const id = userId || (config.account && config.account.id)
+  if (!id) throw new Error('Сначала подключи аккаунт SoundCloud')
+
+  const cacheKey = String(id)
+  if (!force && waveCache && waveCache.key === cacheKey && Date.now() - waveCache.at < WAVE_TTL) {
+    return waveCache.data
+  }
+
+  const liked = await loadLikedTracks(id, 100)
+  const likedIds = new Set(liked.map((track) => String(track.id)))
+
+  if (!liked.length) {
+    const empty = { tracks: [], seeds: [], totalLikes: 0 }
+    waveCache = { key: cacheKey, at: Date.now(), data: empty }
+    return empty
+  }
+
+  const seeds = shuffleList(liked).slice(0, WAVE_SEEDS)
+  const settled = await Promise.allSettled(seeds.map((seed) => relatedTracks(seed.id, 30)))
+  const buckets = settled.map((entry) =>
+    (entry.status === 'fulfilled' ? entry.value : []).filter(
+      (track) => isPlayable(track) && !likedIds.has(String(track.id)),
+    ),
+  )
+
+  // Берём по одному треку из каждого «похожего» списка по кругу —
+  // так волна не превращается в один исполнитель.
+  const picked = []
+  const seen = new Set()
+  let added = true
+
+  while (added && picked.length < WAVE_TARGET) {
+    added = false
+    for (const bucket of buckets) {
+      while (bucket.length) {
+        const track = bucket.shift()
+        const key = String(track.id)
+        if (seen.has(key) || likedIds.has(key)) continue
+        seen.add(key)
+        picked.push(track)
+        added = true
+        break
+      }
+      if (picked.length >= WAVE_TARGET) break
+    }
+  }
+
+  // Если SoundCloud отдал мало похожих — добиваем популярным, чтобы волна не была пустой.
+  if (picked.length < 20) {
+    try {
+      const chart = await apiGet(
+        '/charts?kind=trending&genre=soundcloud:genres:all-music&limit=50',
+      )
+      for (const item of chart.collection || []) {
+        const track = mapTrack(item && item.track ? item.track : item)
+        if (!isPlayable(track)) continue
+        const key = String(track.id)
+        if (seen.has(key) || likedIds.has(key)) continue
+        seen.add(key)
+        picked.push(track)
+        if (picked.length >= WAVE_TARGET) break
+      }
+    } catch {}
+  }
+
+  // SoundCloud отдаёт в related и Go+-треки: проверяем полные данные пачками
+  // и оставляем только те, у которых есть обычный поток.
+  let playable = await filterPlayable(picked)
+
+  if (playable.length < 20) {
+    try {
+      const chart = await apiGet(
+        '/charts?kind=trending&genre=soundcloud:genres:all-music&limit=50',
+      )
+      const extra = (chart.collection || [])
+        .map((item) => mapTrack(item && item.track ? item.track : item))
+        .filter(
+          (track) =>
+            isPlayable(track) &&
+            !likedIds.has(String(track.id)) &&
+            !seen.has(String(track.id)),
+        )
+      const extraPlayable = await filterPlayable(extra)
+      playable = playable.concat(extraPlayable).slice(0, WAVE_TARGET)
+    } catch {}
+  }
+
+  const data = {
+    tracks: playable,
+    seeds: seeds.map((track) => ({ id: track.id, title: track.title, user: track.user })),
+    totalLikes: liked.length,
+  }
+  waveCache = { key: cacheKey, at: Date.now(), data }
+  return data
+}
+
+function scoreTranscoding(item) {
+  const format = (item && item.format) || {}
+  const protocol = String(format.protocol || '')
+  const preset = String(format.preset || '')
+  const mime = String(format.mime_type || '')
+
+  if (!protocol) return 0
+  if (/encrypted/i.test(protocol)) return 0 // DRM-поток (SoundCloud Go+), не играется
+  if (protocol !== 'progressive' && protocol !== 'hls') return 0
+
+  let quality = 2
+  if (/160/.test(preset)) quality = 6
+  else if (/128/.test(preset)) quality = 5
+  else if (/hls/.test(preset)) quality = 4
+  else if (/64|32/.test(preset)) quality = 1
+  if (/mpeg|mp3/i.test(mime)) quality += 0.5
+
+  // progressive-поток отдаётся напрямую в <audio>, HLS требует hls.js
+  return protocol === 'progressive' ? 100 + quality : quality
+}
+
+function parseBitrate(url) {
+  const match = String(url || '').match(/(?:aac|mp3|opus|mpeg)[_-](\d+)k?/i)
+  return match ? Number(match[1]) : 160
+}
+
+async function getStream(trackId, quality = 'high') {
+  const track = await apiGet(`/tracks/${trackId}`)
+  if (!track || !track.media) throw new Error('Трек недоступен')
+
+  if (track.policy === 'BLOCK') {
+    throw new Error('Трек заблокирован правообладателем')
+  }
+  if (track.streamable === false) {
+    throw new Error('Автор запретил стриминг этого трека')
+  }
+
+  const all = track.media.transcodings || []
+  const hasEncryptedOnly =
+    all.length > 0 &&
+    all.every((item) => /encrypted/i.test(String(item.format && item.format.protocol)))
+
+  const transcodings = all
+    .map((item) => ({ item, score: scoreTranscoding(item) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+
+  if (!transcodings.length) {
+    throw new Error(
+      hasEncryptedOnly
+        ? 'Трек доступен только в SoundCloud Go+'
+        : 'Нет доступных потоков для этого трека',
+    )
+  }
+
+  // SoundCloud иногда отдаёт 404 на конкретный транскодинг — пробуем по очереди.
+  // В режиме «экономии» перебираем варианты и берём поток с меньшим битрейтом.
+  const wanted = quality === 'low' ? transcodings.slice(0, 4) : transcodings.slice(0, 3)
+
+  let best = null
+  let lastError = null
+
+  for (const entry of wanted) {
+    try {
+      const media = await apiGet(entry.item.url)
+      if (!media || !media.url) throw new Error('пустой ответ')
+
+      const bitrate = parseBitrate(media.url)
+      const candidate = { entry, media, bitrate }
+
+      if (!best) best = candidate
+      else if (quality === 'low' ? bitrate < best.bitrate : bitrate > best.bitrate) {
+        best = candidate
+      }
+
+      if (quality !== 'low') break
+      if (best.bitrate <= 96) break
+    } catch (err) {
+      lastError = err
+    }
+  }
+
+  if (!best) {
+    throw new Error(
+      'SoundCloud не отдал поток' +
+        (lastError && lastError.status ? ` (HTTP ${lastError.status})` : '') +
+        '. Попробуй ещё раз или другой трек.',
+    )
+  }
+
+  const format = best.entry.item.format || {}
+  return {
+    url: best.media.url,
+    protocol: format.protocol || 'progressive',
+    mime: format.mime_type || 'audio/mpeg',
+    duration: track.duration || 0,
+    policy: track.policy || 'ALLOW',
+    bitrate: best.bitrate,
+  }
+}
+
+/* ----------------------------------------------------------------- discord */
+
+function truncate(value, limit = 128) {
+  const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim()
+  return text.length > limit ? text.slice(0, limit - 1) + '…' : text
+}
+
+function buildActivity(payload) {
+  if (!payload || !payload.title) return null
+
+  const settings = getSettings()
+  const now = Date.now()
+  const duration = Number(payload.duration) || 0
+  const position = Math.max(0, Math.min(Number(payload.position) || 0, duration || Infinity))
+
+  const activity = {
+    type: settings.discordType === 'playing' ? 0 : 2, // 2 = «Слушает», 0 = «Играет»
+    details: truncate(payload.title, 128),
+    state: truncate(payload.artist ? `by ${payload.artist}` : 'SoundCloud', 128),
+    instance: false,
+  }
+
+  if (config.largeImageKey) {
+    // Discord отклоняет пустые строки в assets (ошибка 4000),
+    // поэтому large_text не отправляем вовсе — только картинку.
+    activity.assets = { large_image: config.largeImageKey }
+  }
+
+  if (payload.playing && settings.discordShowProgress) {
+    const start = Math.round(now - position)
+    activity.timestamps = duration ? { start, end: Math.round(start + duration) } : { start }
+  }
+
+  if (settings.discordShowButtons && payload.permalink && /^https?:\/\//i.test(payload.permalink)) {
+    activity.buttons = [{ label: 'Открыть в SoundCloud', url: payload.permalink }]
+  }
+
+  return activity
+}
+
+let lastRpcState = null
+
+function sendRpcState(state) {
+  lastRpcState = state
+  if (win && !win.isDestroyed()) win.webContents.send('rpc:state', state)
+}
+
+function initRpc() {
+  if (rpc) {
+    rpc.stop()
+    rpc = null
+  }
+  if (!config.discordAppId) {
+    sendRpcState({ connected: false, reason: 'no-app-id' })
+    return
+  }
+  rpc = new DiscordRPC({ clientId: config.discordAppId, onState: sendRpcState })
+  rpc.start()
+  // приложение могло успеть отправить статус до подключения
+  if (lastActivityPayload) rpc.setActivity(buildActivity(lastActivityPayload))
+}
+
+/* ------------------------------------------------------ трей и поведение */
+
+let crcTable = null
+
+function crc32(buf) {
+  if (!crcTable) {
+    crcTable = new Int32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      crcTable[n] = c
+    }
+  }
+  let crc = -1
+  for (let i = 0; i < buf.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ buf[i]) & 0xff]
+  return (crc ^ -1) >>> 0
+}
+
+function pngChunk(type, data) {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length, 0)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body), 0)
+  return Buffer.concat([length, body, crc])
+}
+
+function encodePng(size, rgba) {
+  const stride = size * 4
+  const raw = Buffer.alloc((stride + 1) * size)
+  for (let y = 0; y < size; y++) {
+    raw[y * (stride + 1)] = 0
+    rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride)
+  }
+
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+/** Иконка трея рисуется кодом: оранжевый скруглённый квадрат с облаком. */
+function createTrayIconPng(size = 32) {
+  const img = nativeImage.createFromPath(ICON_PNG)
+  if (!img.isEmpty()) {
+    const resized = img.resize({ width: size, height: size })
+    if (!resized.isEmpty()) return resized.toPNG()
+  }
+
+  const ss = 4
+  const rgba = Buffer.alloc(size * size * 4)
+
+  const insideRounded = (u, v) => {
+    const pad = 0.06
+    const radius = 0.24
+    const x0 = pad
+    const y0 = pad
+    const x1 = 1 - pad
+    const y1 = 1 - pad
+    const cx = Math.min(Math.max(u, x0 + radius), x1 - radius)
+    const cy = Math.min(Math.max(v, y0 + radius), y1 - radius)
+    const dx = u - cx
+    const dy = v - cy
+    return dx * dx + dy * dy <= radius * radius
+  }
+
+  const insideCloud = (u, v) => {
+    const circles = [
+      [0.36, 0.55, 0.145],
+      [0.53, 0.45, 0.185],
+      [0.71, 0.56, 0.13],
+    ]
+    for (const [cx, cy, r] of circles) {
+      const dx = u - cx
+      const dy = v - cy
+      if (dx * dx + dy * dy <= r * r) return true
+    }
+    return u >= 0.23 && u <= 0.82 && v >= 0.57 && v <= 0.73
+  }
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let bg = 0
+      let cloud = 0
+      for (let sy = 0; sy < ss; sy++) {
+        for (let sx = 0; sx < ss; sx++) {
+          const u = (x + (sx + 0.5) / ss) / size
+          const v = (y + (sy + 0.5) / ss) / size
+          if (insideRounded(u, v)) bg++
+          if (insideCloud(u, v)) cloud++
+        }
+      }
+      const total = ss * ss
+      const alpha = bg / total
+      if (alpha <= 0) continue
+
+      const white = Math.min(1, cloud / Math.max(alpha, 1e-6))
+      const index = (y * size + x) * 4
+      rgba[index] = 255
+      rgba[index + 1] = Math.round(255 * white + 85 * (1 - white))
+      rgba[index + 2] = Math.round(255 * white)
+      rgba[index + 3] = Math.round(255 * alpha)
+    }
+  }
+
+  return encodePng(size, rgba)
+}
+
+function ensureTray() {
+  if (tray) return
+  try {
+    tray = new Tray(nativeImage.createFromBuffer(createTrayIconPng(32)))
+    tray.setToolTip('SoundCloud Mod')
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Открыть плеер', click: () => showWindow() },
+        {
+          label: 'Настройки',
+          click: () => {
+            showWindow()
+            if (win) win.webContents.send('app:open-settings', 'launcher')
+          },
+        },
+        { type: 'separator' },
+        {
+          label: 'Выход',
+          click: () => {
+            quitting = true
+            app.quit()
+          },
+        },
+      ]),
+    )
+    tray.on('click', () => {
+      if (win && win.isVisible() && !win.isMinimized()) win.hide()
+      else showWindow()
+    })
+  } catch (err) {
+    console.error('Трей не создан:', err && err.message)
+    tray = null
+  }
+}
+
+function destroyTray() {
+  if (!tray) return
+  try {
+    tray.destroy()
+  } catch {}
+  tray = null
+}
+
+function showWindow() {
+  if (!win || win.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+function applyAutostart(enabled) {
+  const value = Boolean(enabled)
+  if (autostartApplied === value) return
+  autostartApplied = value
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: value,
+      openAsHidden: value,
+      path: process.execPath,
+      args: app.isPackaged ? ['--hidden'] : [__dirname, '--hidden'],
+    })
+  } catch (err) {
+    console.error('Автозапуск:', err && err.message)
+  }
+}
+
+function applySettings(settings) {
+  if (win && !win.isDestroyed()) win.setAlwaysOnTop(Boolean(settings.alwaysOnTop))
+  if (settings.closeToTray || settings.startMinimized) ensureTray()
+  else destroyTray()
+  applyAutostart(settings.launchAtLogin)
+  if (rpc && lastActivityPayload) rpc.setActivity(buildActivity(lastActivityPayload))
+}
+
+function saveWindowBounds() {
+  if (!win || win.isDestroyed()) return
+  if (!getSettings().rememberBounds) return
+  if (win.isFullScreen()) return
+  try {
+    const bounds = win.getNormalBounds()
+    if (!bounds || bounds.width < 200 || bounds.height < 200) return
+    saveConfig({
+      window: {
+        width: bounds.width,
+        height: bounds.height,
+        x: bounds.x,
+        y: bounds.y,
+        maximized: win.isMaximized(),
+      },
+    })
+  } catch {}
+}
+
+function scheduleBoundsSave() {
+  clearTimeout(boundsTimer)
+  boundsTimer = setTimeout(saveWindowBounds, 600)
+}
+
+function restoredWindowOptions() {
+  if (!getSettings().rememberBounds) return {}
+  const saved = config.window
+  if (!saved) return {}
+
+  const options = {}
+  if (Number.isFinite(saved.width) && saved.width >= 700) options.width = saved.width
+  if (Number.isFinite(saved.height) && saved.height >= 500) options.height = saved.height
+  if (Number.isFinite(saved.x)) options.x = saved.x
+  if (Number.isFinite(saved.y)) options.y = saved.y
+  return options
+}
+
+/* -------------------------------------------------------------------- окно */
+
+/**
+ * CDN SoundCloud (playback.media-streaming.soundcloud.cloud, *.sndcdn.com)
+ * не отдаёт Access-Control-Allow-Origin, из-за чего hls.js в renderer
+ * ловит CORS-ошибку. Добавляем заголовок сами — только для медиа-доменов.
+ */
+function installMediaCorsBypass() {
+  session.defaultSession.webRequest.onHeadersReceived(
+    {
+      urls: [
+        'https://*.sndcdn.com/*',
+        'https://*.soundcloud.cloud/*',
+        'https://api-v2.soundcloud.com/*',
+      ],
+    },
+    (details, callback) => {
+      const headers = details.responseHeaders || {}
+      for (const key of Object.keys(headers)) {
+        if (/^access-control-allow-origin$/i.test(key)) delete headers[key]
+      }
+      headers['Access-Control-Allow-Origin'] = ['*']
+      callback({ responseHeaders: headers })
+    },
+  )
+}
+
+function createWindow() {
+  const settings = getSettings()
+  const restored = restoredWindowOptions()
+
+  win = new BrowserWindow({
+    width: 1240,
+    height: 840,
+    minWidth: 900,
+    minHeight: 620,
+    ...restored,
+    show: false,
+    frame: false,
+    backgroundColor: '#08080a',
+    title: 'SoundCloud Mod',
+    icon: ICON_PNG,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  })
+
+  win.setAlwaysOnTop(Boolean(settings.alwaysOnTop))
+
+  win.loadFile(path.join(__dirname, 'src', 'index.html'))
+
+  win.once('ready-to-show', () => {
+    if (SELF_TEST) {
+      if (process.argv.includes('--shots')) win.showInactive()
+      return
+    }
+    if (HIDDEN_START || settings.startMinimized) {
+      ensureTray()
+      return
+    }
+    win.show()
+    if (config.window && config.window.maximized && settings.rememberBounds) win.maximize()
+  })
+
+  win.on('maximize', () => {
+    win.webContents.send('win:state', { maximized: true })
+    scheduleBoundsSave()
+  })
+  win.on('unmaximize', () => {
+    win.webContents.send('win:state', { maximized: false })
+    scheduleBoundsSave()
+  })
+
+  win.on('resize', scheduleBoundsSave)
+  win.on('move', scheduleBoundsSave)
+
+  win.on('close', (event) => {
+    saveWindowBounds()
+    if (quitting) return
+    if (getSettings().closeToTray) {
+      event.preventDefault()
+      win.hide()
+      ensureTray()
+    }
+  })
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) {
+      event.preventDefault()
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    }
+  })
+
+  win.on('closed', () => {
+    win = null
+  })
+}
+
+/* --------------------------------------------------------------------- IPC */
+
+ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
+  const query = String(q || '').trim()
+  if (!query) return { tracks: [], users: [], next: false }
+
+  const [tracksResult, usersResult] = await Promise.allSettled([
+    apiGet(
+      `/search/tracks?q=${encodeURIComponent(query)}&limit=30&offset=${offset}&linked_partitioning=1`,
+    ),
+    apiGet(
+      `/search/users?q=${encodeURIComponent(query)}&limit=12&offset=0&linked_partitioning=1`,
+    ),
+  ])
+
+  if (tracksResult.status !== 'fulfilled') throw tracksResult.reason
+
+  const data = tracksResult.value
+  const userData =
+    usersResult.status === 'fulfilled' && usersResult.value
+      ? usersResult.value
+      : { collection: [] }
+
+  return {
+    tracks: (data.collection || []).map(mapTrack).filter(Boolean),
+    users: (userData.collection || []).map(mapUser).filter(Boolean),
+    next: Boolean(data.next_href),
+  }
+})
+
+ipcMain.handle('sc:resolve', async (_event, url) => {
+  const data = await apiGet(`/resolve?url=${encodeURIComponent(url)}`)
+  const kind = data.kind || data.type || 'unknown'
+  if (kind === 'user') {
+    return {
+      kind,
+      title: data.username || '',
+      user: mapUser(data),
+      tracks: [],
+    }
+  }
+  if (kind === 'track') {
+    return { kind, title: data.title, tracks: [mapTrack(data)].filter(Boolean) }
+  }
+  const list = data.tracks || data.collection || []
+  return {
+    kind,
+    title: data.title || '',
+    playlist: kind === 'playlist' ? mapPlaylist(data) : null,
+    tracks: list.map(mapTrack).filter(Boolean),
+  }
+})
+
+ipcMain.handle('sc:user:profile', async (_event, options = {}) => {
+  const userId = Number(options.userId)
+  if (!userId) throw new Error('Не выбран профиль')
+
+  const limit = Math.min(Math.max(Number(options.limit) || 20, 1), 50)
+  const [raw, ids, feed, likes, followings, playlists, tracks] = await Promise.all([
+    apiGet(`/users/${userId}`),
+    followedIdsSafe(),
+    userFeedPage(userId, 0, limit).catch(() => ({ items: [], next: false })),
+    userLikesPage(userId, 0, 3).catch(() => ({ tracks: [], next: false })),
+    userFollowPage(userId, 'followings', 0, 3).catch(() => ({ users: [], next: false })),
+    userPlaylistsPage(userId, 0, 30).catch(() => ({ playlists: [], next: false })),
+    userTracks(userId, 0, 30).catch(() => ({ tracks: [], next: false })),
+  ])
+
+  const user = mapUser(raw)
+  if (!user) throw new Error('Профиль пользователя не найден')
+
+  const feedItems = feed.items.length
+    ? feed.items
+    : tracks.tracks.map((track) => ({
+        ...track,
+        feedAt: track.createdAt,
+        feedType: 'track',
+      }))
+
+  return {
+    user,
+    isSelf: Boolean(config.account && String(config.account.id) === String(userId)),
+    following: ids ? ids.has(String(userId)) : false,
+    feed: feedItems,
+    feedNext: Boolean(feed.next),
+    feedNextHref: feed.nextHref || '',
+    tracks: tracks.tracks,
+    tracksNext: Boolean(tracks.next),
+    tracksNextHref: tracks.nextHref || '',
+    likes: likes.tracks,
+    likesNext: Boolean(likes.next),
+    likesNextHref: likes.nextHref || '',
+    followings: markFollowing(followings.users, ids),
+    followingsNext: Boolean(followings.next),
+    followingsNextHref: followings.nextHref || '',
+    playlists: playlists.playlists,
+    playlistsNext: Boolean(playlists.next),
+    playlistsNextHref: playlists.nextHref || '',
+  }
+})
+
+ipcMain.handle('sc:user:list', async (_event, options = {}) => {
+  const userId = Number(options.userId)
+  if (!userId) throw new Error('Не выбран профиль')
+
+  const kind = String(options.kind || 'followings')
+  const offset = Math.max(Number(options.offset) || 0, 0)
+  const limit = Math.min(Math.max(Number(options.limit) || 30, 1), 100)
+  const cursor = String(options.cursor || '')
+
+  if (kind === 'likes') return userLikesPage(userId, offset, limit, cursor)
+  if (kind === 'feed') return userFeedPage(userId, offset, limit, cursor)
+  if (kind === 'reposts') {
+    const page = await userFeedPage(userId, offset, limit, cursor)
+    return {
+      items: page.items.filter((item) => item.repostBy),
+      next: page.next,
+      nextHref: page.nextHref,
+      offset,
+    }
+  }
+  if (kind === 'followers' || kind === 'followings') {
+    const page = await userFollowPage(userId, kind, offset, limit, cursor)
+    const ids = await followedIdsSafe()
+    return { ...page, users: markFollowing(page.users, ids) }
+  }
+
+  throw new Error('Неизвестный список профиля')
+})
+
+ipcMain.handle('sc:user:repost', async (_event, options = {}) => {
+  const trackId = Number(options.trackId)
+  if (!trackId) throw new Error('Не выбран трек')
+  return setTrackRepost(trackId, Boolean(options.reposted))
+})
+
+ipcMain.handle('sc:user:get', async (_event, options = {}) => {
+  const userId = Number(options.userId)
+  if (!userId) throw new Error('Не выбран артист')
+
+  const limit = Math.min(Math.max(Number(options.limit) || 30, 1), 50)
+  const [raw, page] = await Promise.all([
+    apiGet(`/users/${userId}`),
+    userTracks(userId, 0, limit),
+  ])
+
+  const artist = mapUser(raw)
+  if (!artist) throw new Error('Профиль артиста не найден')
+
+  return {
+    artist,
+    tracks: page.tracks,
+    next: page.next,
+    offset: page.offset,
+    following: await followsUser(userId),
+  }
+})
+
+ipcMain.handle('sc:user:tracks', async (_event, options = {}) => {
+  const userId = Number(options.userId)
+  if (!userId) throw new Error('Не выбран артист')
+  const offset = Math.max(Number(options.offset) || 0, 0)
+  const limit = Math.min(Math.max(Number(options.limit) || 30, 1), 50)
+  return userTracks(userId, offset, limit, String(options.cursor || ''))
+})
+
+ipcMain.handle('sc:user:follow', async (_event, options = {}) => {
+  const userId = Number(options.userId)
+  if (!userId) throw new Error('Не выбран артист')
+  return setFollow(userId, Boolean(options.following))
+})
+
+ipcMain.handle('sc:account:get', () => publicAccount())
+
+ipcMain.handle('sc:account:resolve', async (_event, input) => {
+  const url = normalizeProfileInput(input)
+  const data = await apiGet(`/resolve?url=${encodeURIComponent(url)}`)
+  const kind = data.kind || data.type || ''
+  if (kind !== 'user') {
+    throw new Error('Это не профиль — нужна ссылка вида soundcloud.com/ник')
+  }
+  const account = mapUser(data)
+  if (!account) throw new Error('Профиль SoundCloud не найден')
+  return account
+})
+
+ipcMain.handle('sc:account:set', (_event, account) => {
+  const current = config.account
+  const sameUser = current && account && String(current.id) === String(account.id)
+  const next =
+    account && account.id
+      ? {
+          id: account.id,
+          username: String(account.username || ''),
+          name: String(account.name || ''),
+          permalink: String(account.permalink || ''),
+          avatar: String(account.avatar || ''),
+          followers: Number(account.followers) || 0,
+          tracks: Number(account.tracks) || 0,
+          likes: Number(account.likes) || 0,
+        }
+      : null
+
+  // Если профиль тот же, сохраняем OAuth-токен от входа в SoundCloud.
+  if (next && sameUser && current.token) next.token = current.token
+
+  saveConfig({ account: next })
+  return publicAccount()
+})
+
+ipcMain.handle('sc:account:clear', () => {
+  saveConfig({ account: null })
+  return null
+})
+
+ipcMain.handle('sc:account:login', () => openSoundCloudLogin())
+
+ipcMain.handle('sc:account:logout', () => {
+  if (config.account && config.account.token) {
+    const { token, ...rest } = config.account
+    saveConfig({ account: rest })
+  }
+  closeWriteWindow()
+  return publicAccount()
+})
+
+ipcMain.handle('sc:like:status', async (_event, trackId) => {
+  const id = Number(trackId)
+  if (!id) return { authenticated: false, liked: false }
+  return fetchLikeStatus(id)
+})
+
+ipcMain.handle('sc:like:set', async (_event, options = {}) => {
+  const id = Number(options.trackId)
+  if (!id) throw new Error('Не выбран трек')
+  return setLike(id, Boolean(options.liked))
+})
+
+ipcMain.handle('sc:account:likes', async (_event, options = {}) => {
+  const userId = options.userId || (config.account && config.account.id)
+  if (!userId) throw new Error('Аккаунт не подключён')
+  const limit = Math.min(Math.max(Number(options.limit) || 48, 1), 100)
+  const offset = Math.max(Number(options.offset) || 0, 0)
+  const data = await apiGet(
+    `/users/${userId}/likes?limit=${limit}&offset=${offset}&linked_partitioning=1`,
+  )
+  const tracks = (data.collection || [])
+    .map((item) => mapTrack(item && item.track ? item.track : null))
+    .filter(Boolean)
+  return { tracks, next: Boolean(data.next_href), offset }
+})
+
+ipcMain.handle('sc:wave', async (_event, options = {}) => {
+  const userId = options.userId || (config.account && config.account.id)
+  return buildMyWave(userId, Boolean(options.force))
+})
+
+ipcMain.handle('sc:charts', async (_event, options = {}) => {
+  const genre = String(options.genre || 'soundcloud:genres:all-music')
+  const kind = String(options.kind || 'trending')
+  const limit = Math.min(Math.max(Number(options.limit) || 24, 1), 50)
+  const data = await apiGet(
+    `/charts?kind=${encodeURIComponent(kind)}&genre=${encodeURIComponent(genre)}&limit=${limit}`,
+  )
+  const tracks = (data.collection || [])
+    .map((item) => mapTrack(item && item.track ? item.track : item))
+    .filter(Boolean)
+  return { tracks }
+})
+
+ipcMain.handle('sc:stream', async (_event, id) => getStream(id, getSettings().quality))
+
+ipcMain.handle('lyrics:get', async (_event, options = {}) => {
+  const title = String(options.title || '').trim()
+  const artist = String(options.artist || '').trim()
+  const durationMs = Number(options.durationMs) || 0
+  if (!title) return { found: false, instrumental: false }
+  return findLyrics(title, artist, durationMs > 0 ? Math.round(durationMs / 1000) : 0)
+})
+
+ipcMain.handle('sc:client-id', async () => {
+  if (config.clientId) clientIdCache = config.clientId
+  const id = await getClientId()
+  return { clientId: id }
+})
+
+ipcMain.handle('rpc:update', (_event, payload) => {
+  lastActivityPayload = payload
+  if (rpc) rpc.setActivity(buildActivity(payload))
+  return { ok: Boolean(rpc && rpc.connected) }
+})
+
+ipcMain.handle('rpc:clear', () => {
+  lastActivityPayload = null
+  if (rpc) rpc.clearActivity()
+  return { ok: true }
+})
+
+ipcMain.handle('rpc:status', () => ({
+  connected: Boolean(rpc && rpc.connected),
+  reason: config.discordAppId ? undefined : 'no-app-id',
+}))
+
+ipcMain.handle('rpc:reconnect', () => {
+  initRpc()
+  return { connected: Boolean(rpc && rpc.connected) }
+})
+
+function settingsPayload() {
+  const settings = getSettings()
+  return {
+    settings,
+    discord: { appId: config.discordAppId, asset: config.largeImageKey },
+    soundcloud: {
+      manualClientId: config.clientId || '',
+      activeClientId: clientIdCache ? clientIdCache.slice(0, 6) + '…' : '',
+    },
+    versions: {
+      app: app.getVersion(),
+      electron: process.versions.electron || '',
+      chrome: process.versions.chrome || '',
+      node: process.versions.node || '',
+    },
+    paths: { root: app.isPackaged ? path.dirname(process.execPath) : __dirname, config: CONFIG_PATH },
+  }
+}
+
+ipcMain.handle('settings:get', () => settingsPayload())
+
+ipcMain.handle('settings:set', (_event, payload = {}) => {
+  const patch = payload && payload.settings ? payload.settings : {}
+  const discord = payload && payload.discord
+  const soundcloud = payload && payload.soundcloud
+
+  if (discord) {
+    const before = config.discordAppId
+    saveConfig({
+      discordAppId: String(discord.appId == null ? config.discordAppId : discord.appId).trim(),
+      largeImageKey: String(discord.asset == null ? config.largeImageKey : discord.asset).trim(),
+    })
+    if (config.discordAppId !== before) initRpc()
+  }
+
+  if (soundcloud && typeof soundcloud.clientId === 'string') {
+    const value = soundcloud.clientId.trim()
+    if (value !== config.clientId) {
+      saveConfig({ clientId: value })
+      clientIdCache = value
+    }
+  }
+
+  if (patch && Object.keys(patch).length) {
+    const settings = sanitizeSettings(patch)
+    saveConfig({ settings })
+    applySettings(settings)
+  }
+
+  return settingsPayload()
+})
+
+ipcMain.handle('settings:reset', () => {
+  saveConfig({ settings: { ...SETTINGS_DEFAULTS } })
+  applySettings(getSettings())
+  return settingsPayload()
+})
+
+ipcMain.handle('soundcloud:refresh', async () => {
+  clientIdCache = ''
+  try {
+    await getClientId(true)
+  } catch (err) {
+    return { ok: false, error: err && err.message, payload: settingsPayload() }
+  }
+  return { ok: true, payload: settingsPayload() }
+})
+
+ipcMain.handle('config:open', async () => {
+  await shell.openPath(path.dirname(CONFIG_PATH))
+  return { ok: true }
+})
+
+ipcMain.handle('win:action', (_event, action) => {
+  if (!win) return { ok: false }
+  if (action === 'minimize') win.minimize()
+  else if (action === 'maximize') {
+    if (win.isMaximized()) win.unmaximize()
+    else win.maximize()
+  } else if (action === 'close') win.close()
+  return { ok: true, maximized: win.isMaximized() }
+})
+
+ipcMain.handle('app:open-external', async (_event, url) => {
+  if (/^https?:\/\//i.test(String(url))) await shell.openExternal(url)
+  return { ok: true }
+})
+
+/* --------------------------------------------------------------- self-test */
+
+async function runSelfTest() {
+  const lines = []
+  const out = (...args) => {
+    const line = args.join(' ')
+    lines.push(line)
+    console.log('[self-test]', line)
+  }
+  try {
+    const id = await getClientId()
+    out('client_id:', id ? id.slice(0, 6) + '…(' + id.length + ')' : 'нет')
+
+    const data = await apiGet('/search/tracks?q=lofi&limit=3&offset=0')
+    const tracks = (data.collection || []).map(mapTrack).filter(Boolean)
+    out('tracks found:', tracks.length)
+    if (tracks[0]) out('first track:', tracks[0].title, '|', tracks[0].user, '|', tracks[0].duration + 'ms')
+
+    if (tracks[0]) {
+      const stream = await getStream(tracks[0].id)
+      out('stream:', stream.protocol, '| bitrate:', stream.bitrate, '|', stream.url.slice(0, 44) + '…')
+
+      const low = await getStream(tracks[0].id, 'low')
+      out('stream low:', low.protocol, '| bitrate:', low.bitrate)
+    }
+
+    let testUserId = null
+    try {
+      const profileUrl = (config.account && config.account.permalink) || 'https://soundcloud.com/odesza'
+      const user = await apiGet(`/resolve?url=${encodeURIComponent(profileUrl)}`)
+      testUserId = user.id
+      out('account resolve:', user.kind, user.username, 'id=' + user.id)
+      const likes = await apiGet(
+        `/users/${user.id}/likes?limit=5&offset=0&linked_partitioning=1`,
+      )
+      const list = (likes.collection || []).map((item) => item && item.track).filter(Boolean)
+      out('account likes:', list.length, list[0] ? '| ' + list[0].title : '')
+
+      if (list[0]) {
+        const likeState = await fetchLikeStatus(list[0].id)
+        out('like status:', JSON.stringify(likeState))
+      }
+    } catch (err) {
+      out('account check failed:', err && err.message)
+    }
+
+    try {
+      const wave = await buildMyWave(testUserId, true)
+      out(
+        'wave:',
+        wave.tracks.length + ' tracks',
+        '| seeds:',
+        wave.seeds.length,
+        '| likes:',
+        wave.totalLikes,
+        wave.tracks[0] ? '| ' + wave.tracks[0].title + ' — ' + wave.tracks[0].user : '',
+      )
+    } catch (err) {
+      out('wave check failed:', err && err.message)
+    }
+
+    out('tray icon png bytes:', createTrayIconPng(32).length)
+
+    const before = getSettings()
+    const applied = sanitizeSettings({ theme: 'midnight', quality: 'low', seekStep: 10 })
+    saveConfig({ settings: applied })
+    applySettings(applied)
+    out('settings round-trip:', applied.theme, applied.quality, applied.seekStep)
+    saveConfig({ settings: before })
+    applySettings(before)
+
+    const rendered = await win.webContents.executeJavaScript(
+      '({ rows: document.querySelectorAll(".row").length, bars: document.querySelectorAll(".wave-bars i").length, bridge: typeof window.scApi, hls: typeof window.Hls, title: document.title, theme: document.documentElement.dataset.theme, settingsSections: document.querySelectorAll(".settings-nav button").length, toggles: document.querySelectorAll(".switch").length, logo: (() => { const img = document.querySelector(".brand-logo"); return img ? [img.complete, img.naturalWidth, img.naturalHeight] : null })(), waveTab: Boolean(document.querySelector("#navWave")), likeBtn: Boolean(document.querySelector("#likeBtn")), customize: Boolean(document.querySelector("[data-section=customize]")), accentSwatches: document.querySelectorAll(".accent-swatch").length, appearanceBtn: Boolean(document.querySelector("#appearanceBtn")), bgCards: document.querySelectorAll(".bg-card").length, backdropLayers: document.querySelectorAll(".app-backdrop-layer").length, oldStatusPills: Boolean(document.querySelector("#scTop, #rpc")) })',
+    )
+    out('renderer:', JSON.stringify(rendered))
+
+    const settingsUi = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      document.querySelector('#settingsBtn').click()
+      await wait(500)
+      const view = document.querySelector('#settingsView')
+      const css = getComputedStyle(view)
+      const box = view.getBoundingClientRect()
+      const result = {
+        visible: !view.hidden,
+        display: css.display,
+        visibility: css.visibility,
+        opacity: css.opacity,
+        zIndex: css.zIndex,
+        position: css.position,
+        box: [Math.round(box.width), Math.round(box.height)],
+        themes: document.querySelectorAll('.theme-card').length,
+        section: (document.querySelector('.set-section.active') || {}).dataset?.section,
+        discordStatus: document.querySelector('#discordStatus').textContent,
+        scStatus: document.querySelector('#scStatus').textContent,
+        appIdField: document.querySelector('#cfgAppId').value,
+      }
+      document.querySelector('[data-section="launcher"]').click()
+      await wait(250)
+      result.launcherSection = (document.querySelector('.set-section.active') || {}).dataset?.section
+      return result
+    })()`)
+    out('settings ui:', JSON.stringify(settingsUi))
+
+    const startupUi = await win.webContents.executeJavaScript(`(() => {
+      const root = document.documentElement
+      const vars = {}
+      ;['--accent', '--accent-soft', '--accent-2', '--on-accent', '--glow-a', '--glow-b', '--shadow-accent'].forEach((key) => {
+        vars[key] = root.style.getPropertyValue(key) + ' | computed=' + getComputedStyle(root).getPropertyValue(key)
+      })
+      return {
+        mono: document.body.classList.contains('monochrome'),
+        filter: getComputedStyle(document.body).filter,
+        accent: getComputedStyle(root).getPropertyValue('--accent').trim(),
+        accentInline: root.style.getPropertyValue('--accent'),
+        vars: vars,
+        theme: root.dataset.theme,
+        compact: document.body.classList.contains('compact'),
+        hidePromo: document.body.classList.contains('hide-promo'),
+        chartHidden: getComputedStyle(document.querySelector('#chartBlock')).display,
+      }
+    })()`)
+    out('startup customize:', JSON.stringify(startupUi))
+
+    const customizeUi = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const result = {}
+      document.querySelector('[data-section="customize"]').click()
+      await wait(300)
+      result.section = (document.querySelector('.set-section.active') || {}).dataset?.section
+      result.accentSwatches = document.querySelectorAll('.accent-swatch').length
+      result.customColor = Boolean(document.querySelector('#accentCustom'))
+
+      const ensureOff = async (key, cls) => {
+        const el = document.querySelector('[data-setting="' + key + '"]')
+        if (!el) return null
+        if (document.body.classList.contains(cls)) {
+          el.click()
+          await wait(350)
+        }
+        return el
+      }
+
+      const mono = await ensureOff('monochrome', 'monochrome')
+      if (mono) {
+        mono.click()
+        await wait(400)
+        result.monochromeOn = document.body.classList.contains('monochrome')
+        result.monochromeFilter = getComputedStyle(document.body).filter
+        mono.click()
+        await wait(400)
+        result.monochromeOff = !document.body.classList.contains('monochrome')
+      }
+
+      const blue = document.querySelector('.accent-swatch[data-accent="#3b82f6"]')
+      if (blue) {
+        blue.click()
+        await wait(400)
+        result.accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+      }
+      const auto = document.querySelector('.accent-swatch[data-accent=""]')
+      if (auto) {
+        auto.click()
+        await wait(400)
+        result.accentAuto = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+      }
+
+      const compact = await ensureOff('compact', 'compact')
+      if (compact) {
+        compact.click()
+        await wait(350)
+        result.compactOn = document.body.classList.contains('compact')
+        compact.click()
+        await wait(350)
+        result.compactOff = !document.body.classList.contains('compact')
+      }
+
+      const promo = await ensureOff('hidePromo', 'hide-promo')
+      if (promo) {
+        promo.click()
+        await wait(350)
+        result.hidePromoOn = document.body.classList.contains('hide-promo')
+        promo.click()
+        await wait(350)
+        result.hidePromoOff = !document.body.classList.contains('hide-promo')
+      }
+
+      return result
+    })()`)
+    out('customize ui:', JSON.stringify(customizeUi))
+
+    out('проверяю аккаунт и вкладку лайков…')
+    const prevAccount = config.account
+    const accountUi = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const result = {}
+      document.querySelector('#setClose').click()
+      await wait(300)
+      document.querySelector('#homeBtn').click()
+      await wait(250)
+      document.querySelector('#accountBtn').click()
+      await wait(400)
+      result.panelOpen = !document.querySelector('#accountView').hidden
+      const input = document.querySelector('#accInput')
+      result.hasInput = Boolean(input)
+      if (input) {
+        input.value = 'odesza'
+        document.querySelector('#accConnect').click()
+      }
+      await wait(8000)
+      result.chip = document.querySelector('#accountName').textContent
+      result.title = document.querySelector('#pageTitle').textContent
+      result.sub = document.querySelector('#pageSub').textContent
+      result.likesRows = document.querySelectorAll('#results .row').length
+      result.syncVisible = !document.querySelector('#syncLikes').hidden
+      const stored = await window.scApi.accountGet()
+      result.stored = stored && stored.username
+
+      document.querySelector('#navWave').click()
+      for (let i = 0; i < 24; i++) {
+        if (document.querySelectorAll('#results .row').length > 0) break
+        await wait(500)
+      }
+      result.waveTitle = document.querySelector('#pageTitle').textContent
+      result.waveSub = document.querySelector('#pageSub').textContent
+      result.waveRows = document.querySelectorAll('#results .row').length
+      result.waveRefresh = !document.querySelector('#waveRefresh').hidden
+      result.waveSeedNote = Boolean(document.querySelector('.wave-seeds'))
+      const waveRow = document.querySelector('#results .row')
+      const waveTrackId = waveRow ? waveRow.dataset.id : ''
+      if (waveRow) waveRow.click()
+      await wait(5000)
+      const waveAudio = document.querySelector('#audio')
+      result.wavePlay = {
+        paused: waveAudio.paused,
+        time: Math.round(waveAudio.currentTime * 10) / 10,
+        toast: document.querySelector('#toast').textContent,
+      }
+
+      result.likeBtn = Boolean(document.querySelector('#likeBtn'))
+      result.likeStatus = waveTrackId
+        ? await window.scApi.likeStatus(waveTrackId)
+        : null
+      if (result.likeStatus && !result.likeStatus.authenticated && waveTrackId) {
+        document.querySelector('#likeBtn').click()
+        await wait(500)
+        result.likeToast = document.querySelector('#toast').textContent
+        result.likeAccountOpen = !document.querySelector('#accountView').hidden
+        if (result.likeAccountOpen) document.querySelector('#accClose').click()
+        await wait(250)
+      }
+
+      document.querySelector('#homeBtn').click()
+      await wait(350)
+      result.waveCtaVisible = !document.querySelector('#waveCta').hidden
+
+      document.querySelector('#accountBtn').click()
+      await wait(350)
+      const logout = document.querySelector('#accLogout')
+      if (logout) logout.click()
+      await wait(700)
+      result.afterLogoutChip = document.querySelector('#accountName').textContent
+      result.accAfter = await window.scApi.accountGet()
+      return result
+    })()`)
+    out('account ui:', JSON.stringify(accountUi))
+    saveConfig({ account: prevAccount })
+
+    if (process.argv.includes('--shots')) {
+      await win.webContents.executeJavaScript(`document.querySelector('#settingsBtn').click()`)
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      const sections = ['appearance', 'customize', 'launcher', 'playback', 'discord', 'soundcloud', 'about']
+      for (const section of sections) {
+        await win.webContents.executeJavaScript(
+          `document.querySelector('[data-section="${section}"]').click()`,
+        )
+        await new Promise((resolve) => setTimeout(resolve, 900))
+        await win.webContents.capturePage()
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        const shot = await win.webContents.capturePage()
+        fs.writeFileSync(
+          path.join(path.dirname(CONFIG_PATH), `ui-${section}.png`),
+          shot.toPNG(),
+        )
+      }
+      out('screenshots saved:', sections.join(', '))
+      await win.webContents.executeJavaScript(`document.querySelector('#setClose').click()`)
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+
+    out('проверяю сохранение настроек из интерфейса…')
+    const liveSave = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const originalTheme = document.documentElement.dataset.theme
+      document.querySelector('#settingsBtn').click()
+      await wait(400)
+      document.querySelector('[data-section="customize"]').click()
+      await wait(250)
+      document.querySelector('.theme-card[data-theme="neon"]').click()
+      await wait(800)
+      const result = {
+        theme: document.documentElement.dataset.theme,
+        activeCard: (document.querySelector('.theme-card.active') || {}).dataset?.theme,
+      }
+      document.querySelector('[data-section="launcher"]').click()
+      await wait(250)
+      const sw = document.querySelector('.switch[data-setting="alwaysOnTop"]')
+      sw.click()
+      await wait(700)
+      result.alwaysOnTopOn = sw.getAttribute('aria-checked')
+      sw.click()
+      await wait(700)
+      result.alwaysOnTopOff = sw.getAttribute('aria-checked')
+      document.querySelector('[data-section="customize"]').click()
+      await wait(250)
+      document.querySelector('.theme-card[data-theme="' + originalTheme + '"]').click()
+      await wait(800)
+      result.themeBack = document.documentElement.dataset.theme
+      document.querySelector('#setClose').click()
+      await wait(250)
+      result.closed = document.querySelector('#settingsView').hidden
+      return result
+    })()`)
+    out('settings live:', JSON.stringify(liveSave))
+
+    try {
+      const saved = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'))
+      out(
+        'config on disk:',
+        'theme=' + saved.settings.theme,
+        'alwaysOnTop=' + saved.settings.alwaysOnTop,
+        'rememberBounds=' + saved.settings.rememberBounds,
+        'discordAppId=' + (saved.discordAppId || '—'),
+      )
+    } catch (err) {
+      out('config read failed:', err && err.message)
+    }
+
+    out('проверяю реальное воспроизведение через UI…')
+    const playback = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const audio = document.querySelector('#audio')
+      document.querySelector('#q').value = 'phonk'
+      document.querySelector('#searchBtn').click()
+      await wait(3500)
+      const rows = Array.from(document.querySelectorAll('.row'))
+      const result = { rows: rows.length, attempts: [] }
+      for (let i = 0; i < Math.min(rows.length, 3); i++) {
+        rows[i].click()
+        await wait(5000)
+        result.attempts.push({
+          index: i,
+          paused: audio.paused,
+          currentTime: Math.round(audio.currentTime * 10) / 10,
+          duration: Math.round(audio.duration || 0),
+          toast: document.querySelector('#toast').textContent,
+        })
+        if (!audio.paused && audio.currentTime > 0.2) break
+      }
+      result.playingRow = Boolean(document.querySelector('.row.playing'))
+      result.waveBars = document.querySelectorAll('.wave-fill i').length
+      return result
+    })()`)
+    out('playback:', JSON.stringify(playback))
+
+    out('проверяю текст песни и ручной редактор…')
+    const lyricsUi = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const result = { manualBefore: Object.keys(JSON.parse(localStorage.getItem('sc_lyrics_manual_v1') || '{}')).length }
+      const lyricsBtn = document.querySelector('#lyricsBtn')
+      if (!lyricsBtn || lyricsBtn.disabled) return { skipped: 'no track' }
+
+      lyricsBtn.click()
+      await wait(3600)
+      result.overlay = !document.querySelector('#lyricsView').hidden
+      result.lines = document.querySelectorAll('.lyrics-line').length
+      result.loading = !document.querySelector('#lyricsLoading').hidden
+      result.empty = !document.querySelector('#lyricsEmpty').hidden
+      result.editVisible = !document.querySelector('#lyricsEditBtn').hidden
+
+      const entry = !document.querySelector('#lyricsEmpty').hidden
+        ? document.querySelector('#lyricsManualBtn')
+        : document.querySelector('#lyricsEditBtn')
+      if (entry) {
+        entry.click()
+        await wait(320)
+        result.editorOpen = !document.querySelector('#lyricsEditor').hidden
+        const text = document.querySelector('#lyricsEditorText')
+        text.value = '[00:01.00] Проверка ручного текста\\n[00:02.50] Вторая строка'
+        document.querySelector('#lyricsEditorForm').requestSubmit()
+        await wait(1500)
+        result.manualLines = Array.from(document.querySelectorAll('.lyrics-line')).map((node) => node.textContent)
+        result.manualSource = document.querySelector('#lyricsSource').textContent
+        result.manualCached = Object.keys(JSON.parse(localStorage.getItem('sc_lyrics_manual_v1') || '{}')).length
+        result.editorClosed = document.querySelector('#lyricsEditor').hidden
+
+        document.querySelector('#lyricsEditBtn').click()
+        await wait(280)
+        document.querySelector('#lyricsEditorDelete').click()
+        await wait(1400)
+        result.manualAfterDelete = Object.keys(JSON.parse(localStorage.getItem('sc_lyrics_manual_v1') || '{}')).length
+      }
+
+      document.querySelector('#lyricsClose').click()
+      await wait(240)
+      result.closed = document.querySelector('#lyricsView').hidden
+      return result
+    })()`)
+    out('lyrics ui:', JSON.stringify(lyricsUi))
+
+    out('проверяю фоны приложения…')
+    const bgUi = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      const root = document.documentElement
+      const before = root.dataset.bg
+      const result = { before }
+      document.querySelector('#settingsBtn').click()
+      await wait(450)
+      document.querySelector('[data-section="customize"]').click()
+      await wait(300)
+
+      const pick = async (mode) => {
+        const card = document.querySelector('.bg-card[data-bg="' + mode + '"]')
+        if (!card) return
+        card.click()
+        await wait(520)
+        result[mode] = {
+          active: (document.querySelector('.bg-card.active') || {}).dataset?.bg,
+          mode: root.dataset.bg,
+          layerA: document.querySelector('#appBackdropA').style.backgroundImage.slice(0, 22),
+          layerB: document.querySelector('#appBackdropB').style.backgroundImage.slice(0, 22),
+        }
+      }
+
+      await pick('sunset')
+      await pick('aurora')
+      await pick('ocean')
+      await pick('space')
+      await pick('dynamic')
+      await pick('amoled')
+      await pick(before || 'default')
+      result.restored = root.dataset.bg
+      document.querySelector('#setClose').click()
+      await wait(250)
+      return result
+    })()`)
+    out('backgrounds:', JSON.stringify(bgUi))
+
+    if (process.argv.includes('--shots')) {
+      const saveShot = async (name) => {
+        await new Promise((resolve) => setTimeout(resolve, 700))
+        const shot = await win.webContents.capturePage()
+        fs.writeFileSync(path.join(path.dirname(CONFIG_PATH), `ui-${name}.png`), shot.toPNG())
+      }
+      await saveShot('search')
+      await win.webContents.executeJavaScript(`document.querySelector('#homeBtn').click()`)
+      await new Promise((resolve) => setTimeout(resolve, 1400))
+      const homeState = await win.webContents.executeJavaScript(
+        `({ hero: document.querySelector('#hero').hidden, results: document.querySelector('#results').hidden, title: document.querySelector('#pageTitle').textContent, chartRows: document.querySelectorAll('.chart-row').length, recentCards: document.querySelectorAll('.card').length })`,
+      )
+      out('home state:', JSON.stringify(homeState))
+      await saveShot('home')
+      out('main screenshots saved: search, home')
+    }
+
+    out('rpc:', config.discordAppId ? (rpc && rpc.connected ? 'connected' : 'not connected') : 'no app id')
+    out('rpc state:', JSON.stringify(lastRpcState))
+    try {
+      const appearanceUi = await win.webContents.executeJavaScript(`(() => {
+        const app = document.querySelector('#appBackdrop')
+        const a = document.querySelector('#appBackdropA')
+        const b = document.querySelector('#appBackdropB')
+        return {
+          mode: document.documentElement.dataset.bg,
+          backdrop: Boolean(app),
+          layerA: a ? a.style.backgroundImage.slice(0, 34) : '',
+          layerB: b ? b.style.backgroundImage.slice(0, 34) : '',
+          bgCards: document.querySelectorAll('.bg-card').length,
+          manualEditor: Boolean(document.querySelector('#lyricsEditor')),
+          oldStatusPills: Boolean(document.querySelector('#scTop, #rpc')),
+        }
+      })()`)
+      out('appearance ui:', JSON.stringify(appearanceUi))
+    } catch (err) {
+      out('appearance ui read failed:', err && err.message)
+    }
+  } catch (err) {
+    console.error('[self-test] FAILED:', err && err.message)
+    lines.push('FAILED: ' + (err && err.message))
+  }
+  try {
+    fs.writeFileSync(
+      path.join(path.dirname(CONFIG_PATH), 'self-test.log'),
+      lines.join('\n'),
+      'utf8',
+    )
+  } catch {}
+  setTimeout(() => app.quit(), 300)
+}
+
+/* --------------------------------------------------------------------- init */
+
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    showWindow()
+  })
+
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null)
+    installMediaCorsBypass()
+
+    if (AUTH_PROBE) {
+      const lines = []
+      const log = (...args) => {
+        const line = args.join(' ')
+        lines.push(line)
+        console.log('[auth-probe]', line)
+      }
+      try {
+        const probe = new BrowserWindow({
+          show: false,
+          webPreferences: { contextIsolation: true },
+        })
+        for (const url of [
+          'https://soundcloud.com/',
+          'https://soundcloud.com/signin',
+          'https://secure.soundcloud.com/signin',
+        ]) {
+          try {
+            await probe.loadURL(url)
+            log('LOADED', url, probe.webContents.getURL())
+          } catch (err) {
+            log('LOAD FAILED', url, err && err.message)
+          }
+          await new Promise((resolve) => setTimeout(resolve, 4000))
+        }
+        await new Promise((resolve) => setTimeout(resolve, 8000))
+        try {
+          const res = await net.fetch('https://soundcloud.com/signin', {
+            headers: { 'User-Agent': UA },
+          })
+          log('NET FETCH', res.status, res.url)
+        } catch (err) {
+          log('NET FETCH FAILED', err && err.message)
+        }
+
+        const cookies = await probe.webContents.session.cookies.get({})
+        const sc = cookies
+          .filter((cookie) => /soundcloud/i.test(cookie.domain || ''))
+          .map((cookie) => ({
+            name: cookie.name,
+            domain: cookie.domain,
+            secure: cookie.secure,
+            httpOnly: cookie.httpOnly,
+            valueLen: String(cookie.value || '').length,
+          }))
+        // Не логируем значения cookie и localStorage: только имена и размеры.
+        log('COOKIES', JSON.stringify(sc))
+      } catch (err) {
+        log('FAILED', err && err.message)
+      }
+      try {
+        fs.writeFileSync(path.join(path.dirname(CONFIG_PATH), 'auth-probe.log'), lines.join('\n'), 'utf8')
+      } catch {}
+      app.quit()
+      return
+    }
+
+    if (LIKE_PROBE) {
+      const lines = []
+      const log = (...args) => {
+        const line = args.join(' ')
+        lines.push(line)
+        console.log('[like-probe]', line)
+      }
+      try {
+        const cid = await getClientId()
+        const token = accountToken()
+        const userId = await currentUserId()
+        const ids = async (limit = 500) => {
+          try {
+            const data = await apiAuth(`/me/track_likes/ids?limit=${limit}`)
+            const list = Array.isArray(data)
+              ? data
+              : (data && (data.collection || data.ids || data.track_likes)) || []
+            return list.map(String)
+          } catch (err) {
+            log('ids error:', err.status || err.message)
+            return []
+          }
+        }
+
+        const likedIds = await ids()
+        log('likes count:', likedIds.length, '| sample:', likedIds.slice(0, 3).join(','))
+
+        const search = await apiGet('/search/tracks?q=odesza&limit=10&offset=0')
+        const candidates = (search.collection || []).map((item) => item && {
+          id: item.id,
+          title: item.title,
+          uid: item.user && item.user.id,
+          policy: item.policy,
+        })
+        const target = candidates.find(
+          (item) =>
+            item &&
+            !likedIds.includes(String(item.id)) &&
+            String(item.uid) !== String(userId),
+        )
+
+        if (!target) {
+          log('no suitable track found')
+        } else {
+          log('target:', target.id, '|', target.title, '| policy', target.policy)
+
+          const w0 = Date.now()
+          await getWriteWindow()
+          log(
+            'like window ready in',
+            Date.now() - w0 + 'ms',
+            '| page:',
+            writeWindow && !writeWindow.isDestroyed() ? writeWindow.webContents.getURL() : 'none',
+          )
+
+          const t0 = Date.now()
+          const before = await fetchLikeStatus(target.id)
+          log('fetchLikeStatus before:', JSON.stringify(before), '|', Date.now() - t0 + 'ms')
+
+          const added = await setLike(target.id, true)
+          log('setLike(true):', JSON.stringify(added), '|', Date.now() - t0 + 'ms')
+          const afterAdd = await fetchLikeStatus(target.id)
+          log('fetchLikeStatus after add:', JSON.stringify(afterAdd))
+
+          const removed = await setLike(target.id, false)
+          log('setLike(false):', JSON.stringify(removed))
+          const afterRemove = await fetchLikeStatus(target.id)
+          log('fetchLikeStatus after remove:', JSON.stringify(afterRemove))
+          log('total:', Date.now() - t0 + 'ms')
+        }
+
+        // Проверяем, не остался ли лайк с предыдущей пробы.
+        if ((await ids()).includes('2218842158')) {
+          const leftoverUrl = `${API}/users/${userId}/track_likes/2218842158?client_id=${cid}`
+          log(
+            'leftover cleanup:',
+            JSON.stringify(await writeRequestInBrowser('DELETE', leftoverUrl, token)).slice(0, 200),
+          )
+        }
+      } catch (err) {
+        log('FAILED', err && err.message)
+      }
+      try {
+        fs.writeFileSync(
+          path.join(path.dirname(CONFIG_PATH), 'like-probe.log'),
+          lines.join('\n'),
+          'utf8',
+        )
+      } catch {}
+      app.quit()
+      return
+    }
+
+    if (LYRICS_SEARCH_PROBE) {
+      const lines = []
+      const log = (...args) => {
+        const line = args.join(' ')
+        lines.push(line)
+        console.log('[lyrics-search-probe]', line)
+      }
+      const cases = [
+        ['A Moment Apart (Official Audio) [Prod. by ODESZA]', 'ODESZA', 232],
+        ['The Weeknd - Blinding Lights (Official Video) [Bass Boosted]', 'The Weeknd', 200],
+        ['Daft Punk - Get Lucky (feat. Pharrell Williams) [Official Audio]', 'Daft Punk', 248],
+        ['Get Lucky [Original Version] - Daft Punk', 'DJ KB', 246],
+        ['Radiohead - Creep (Slowed + Reverb)', 'Radiohead', 238],
+        ['#sadisfaction /// i CAN\'T do it anymore', 'королевский XVII', 0],
+      ]
+
+      for (const [title, artist, duration] of cases) {
+        const split = splitArtistFromTitle(title, artist)
+        const titles = lyricsTitleVariants(title, artist)
+        const artists = lyricsArtistVariants(artist, split.artist, split.altArtist)
+        const started = Date.now()
+        let result
+        try {
+          result = await findLyrics(title, artist, duration)
+        } catch (err) {
+          result = { error: err && (err.message || String(err)) }
+        }
+        log(
+          JSON.stringify({
+            title,
+            artist,
+            duration,
+            split,
+            titles,
+            artists,
+            ms: Date.now() - started,
+            found: Boolean(result && result.found),
+            source: result && result.source,
+            synced: Boolean(result && result.syncedLyrics),
+            plain: Boolean(result && result.plainLyrics),
+            matched: result && `${result.trackName || ''} — ${result.artistName || ''}`,
+            preview: result && (result.syncedLyrics || result.plainLyrics || '').slice(0, 48),
+            instrumental: Boolean(result && result.instrumental),
+            error: result && result.error,
+          }),
+        )
+      }
+
+      try {
+        fs.writeFileSync(
+          path.join(path.dirname(CONFIG_PATH), 'lyrics-search-probe.log'),
+          lines.join('\n'),
+          'utf8',
+        )
+      } catch {}
+      app.quit()
+      return
+    }
+
+    createWindow()
+    initRpc()
+    applySettings(getSettings())
+
+    if (LYRICS_PROBE) {
+      const lines = []
+      const log = (...args) => {
+        const line = args.join(' ')
+        lines.push(line)
+        console.log('[lyrics-probe]', line)
+      }
+      try {
+        await new Promise((resolve) => {
+          if (win.webContents.isLoading()) win.webContents.once('did-finish-load', resolve)
+          else resolve()
+        })
+        win.webContents.setBackgroundThrottling(false)
+        win.show()
+        win.focus()
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        const data = await win.webContents.executeJavaScript(`(async () => {
+          const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+          const waitFor = async (check, timeout = 30000) => {
+            const started = Date.now()
+            while (Date.now() - started < timeout) {
+              if (check()) return true
+              await sleep(250)
+            }
+            return false
+          }
+          const out = {}
+          out.env = {
+            visibility: document.visibilityState,
+            viewport: [window.innerWidth, window.innerHeight],
+            bodyClass: document.body.className,
+            mainOverflow: getComputedStyle(document.getElementById('main')).overflowY,
+          }
+
+          const initialBtn = document.getElementById('lyricsBtn')
+          out.initial = {
+            disabled: initialBtn.disabled,
+            viewHidden: document.getElementById('lyricsView').hidden,
+            buttonActive: initialBtn.classList.contains('active'),
+          }
+          openLyrics()
+          out.initial.blockedOpen = !document.getElementById('lyricsView').hidden
+          out.initial.toast = document.getElementById('toast').textContent
+
+          out.parse = {
+            lrc: parseLrc('[00:12.34]One\\n[00:15.500]Two\\n[ar:Artist]\\n[offset:250]'),
+            multi: parseLrc('[00:01.00][00:03.00]Chorus'),
+            plain: parseLyricsData({ plainLyrics: 'Alpha\\n\\nBeta\\n' }),
+            noSync: parseLyricsData({ syncedLyrics: '', plainLyrics: 'Only plain text' }),
+          }
+
+          out.api = await api.lyricsGet({
+            title: 'A Moment Apart',
+            artist: 'ODESZA',
+            durationMs: 234000,
+          }).then((data) => ({
+            found: Boolean(data && data.found),
+            source: data && data.source,
+            artist: data && data.artistName,
+            syncLength: data && data.syncedLyrics ? data.syncedLyrics.length : 0,
+            preview: data && data.syncedLyrics ? data.syncedLyrics.slice(0, 34) : '',
+          })).catch((err) => ({ error: String((err && err.message) || err) }))
+
+          const lyricsFor = async (item) => {
+            try {
+              return await api.lyricsGet({
+                title: item.title,
+                artist: item.user,
+                durationMs: item.duration || 0,
+              })
+            } catch {
+              return null
+            }
+          }
+
+          await waitFor(() => state.likes.length > 0, 12000)
+
+          let track = null
+          let streamInfo = null
+          let pickedLyrics = null
+          let playable = null
+
+          for (const item of state.likes.slice(0, 16)) {
+            let stream
+            try {
+              stream = await api.stream(item.id)
+            } catch {
+              continue
+            }
+            if (!stream || !stream.url) continue
+            if (!playable) playable = { item, stream }
+            const data = await lyricsFor(item)
+            if (data && data.syncedLyrics) {
+              track = item
+              streamInfo = stream
+              pickedLyrics = data
+              break
+            }
+          }
+
+          if (!playable) {
+            for (const query of ['NEFFEX', 'Cartoon On & On']) {
+              let found = []
+              try {
+                const result = await api.search(query, 0)
+                found = result.tracks || []
+              } catch {}
+              for (const item of found.slice(0, 5)) {
+                try {
+                  const stream = await api.stream(item.id)
+                  if (stream && stream.url) {
+                    playable = { item, stream }
+                    break
+                  }
+                } catch {}
+              }
+              if (playable) break
+            }
+          }
+
+          if (!track) {
+            for (const query of ['ODESZA A Moment Apart', 'ODESZA']) {
+              const result = await api.search(query, 0)
+              track = (result.tracks || []).find(
+                (item) =>
+                  /moment apart/i.test(item.title || '') &&
+                  /odesza/i.test(item.user || '') &&
+                  item.duration > 220000,
+              )
+              if (track) break
+            }
+          }
+
+          if (!track) {
+            out.error = 'no track with lyrics'
+            return out
+          }
+          if (!streamInfo) {
+            streamInfo = await api.stream(track.id).catch(() => null)
+          }
+          out.pick = {
+            streamable: Boolean(streamInfo && streamInfo.url),
+            withLyrics: Boolean(pickedLyrics && pickedLyrics.syncedLyrics),
+            fromLikes: Boolean(state.likes.some((item) => String(item.id) === String(track.id))),
+            lyricsPreview: pickedLyrics && pickedLyrics.syncedLyrics
+              ? pickedLyrics.syncedLyrics.slice(0, 34)
+              : '',
+            playable: playable
+              ? { id: playable.item.id, title: playable.item.title, user: playable.item.user }
+              : null,
+          }
+          out.track = { id: track.id, title: track.title, user: track.user, duration: track.duration }
+
+          const originalVolume = audio.volume
+          audio.volume = 0
+          state.queue = [track]
+          out.stream = streamInfo
+            ? {
+                protocol: streamInfo.protocol,
+                bitrate: streamInfo.bitrate,
+                duration: streamInfo.duration,
+                url: String(streamInfo.url || '').slice(0, 48),
+              }
+            : { error: 'unavailable' }
+          await startTrack(track)
+          await waitFor(() => audio.readyState >= 1, 30000)
+          out.audioBefore = {
+            paused: audio.paused,
+            readyState: audio.readyState,
+            duration: audio.duration,
+            toast: document.getElementById('toast').textContent,
+            hls: Boolean(state.playing),
+          }
+
+          document.getElementById('lyricsBtn').click()
+          const loaded = await waitFor(
+            () => ['ready', 'empty', 'error'].includes(state.lyrics.status),
+            40000,
+          )
+          await sleep(500)
+
+          const view = document.getElementById('lyricsView')
+          const footer = document.querySelector('.player')
+          const btn = document.getElementById('lyricsBtn')
+          const source = document.getElementById('lyricsSource')
+          const bg = document.getElementById('lyricsBg')
+          const viewRect = view.getBoundingClientRect()
+          const footerRect = footer.getBoundingClientRect()
+
+          out.open = {
+            loaded,
+            status: state.lyrics.status,
+            synced: state.lyrics.synced,
+            lines: lyricsLineEls.length,
+            buttonActive: btn.classList.contains('active'),
+            buttonPressed: btn.getAttribute('aria-pressed'),
+            source: source.hidden ? '' : source.textContent,
+            bgLoaded: bg.classList.contains('loaded'),
+            bgFilter: bg ? getComputedStyle(bg).filter : '',
+            viewBottom: Math.round(viewRect.bottom),
+            footerTop: Math.round(footerRect.top),
+            doesNotCoverPlayer: viewRect.bottom <= footerRect.top + 1,
+            trackTitle: document.getElementById('lyricsTrackTitle').textContent,
+          }
+
+          if (state.lyrics.status === 'ready' && state.lyrics.synced && lyricsLineEls.length > 2) {
+            const line = lyricsLineEls[2]
+            const target = Number(line.dataset.time)
+            line.click()
+            await sleep(1500)
+
+            const active = document.querySelector('.lyrics-line.active')
+            const future = document.querySelector('.lyrics-line.future')
+            const past = document.querySelector('.lyrics-line.past')
+            const activeStyle = active ? getComputedStyle(active) : null
+            const futureStyle = future ? getComputedStyle(future) : null
+            const scrollRect = document.getElementById('lyricsScroll').getBoundingClientRect()
+            const activeRect = active ? active.getBoundingClientRect() : null
+
+            const collectRules = () => {
+              const found = []
+              const walk = (rules) => {
+                for (const rule of rules) {
+                  if (rule.selectorText && rule.selectorText.includes('lyrics-line.active')) {
+                    found.push({
+                      selector: rule.selectorText,
+                      css: rule.cssText.slice(0, 240),
+                      media: rule.parentRule ? String(rule.parentRule.conditionText || '') : '',
+                    })
+                  }
+                  if (rule.cssRules) walk(rule.cssRules)
+                }
+              }
+              for (const sheet of document.styleSheets) {
+                try {
+                  walk(sheet.cssRules)
+                } catch {}
+              }
+              return found
+            }
+
+            const beforeFont = activeStyle ? activeStyle.fontSize : ''
+            if (active) {
+              active.classList.remove('active')
+              void active.offsetHeight
+              active.classList.add('active')
+            }
+            await sleep(600)
+            const settledStyle = active ? getComputedStyle(active) : null
+
+            out.karaoke = {
+              target,
+              audioTime: Math.round(audio.currentTime * 1000),
+              activeText: active ? active.textContent : '',
+              activeClass: active ? active.className : '',
+              activeMatches: active ? active.matches('.lyrics-line.active') : false,
+              activeFont: activeStyle ? activeStyle.fontSize : '',
+              activeOpacity: activeStyle ? activeStyle.opacity : '',
+              activeFilter: activeStyle ? activeStyle.filter : '',
+              activeTransform: activeStyle ? activeStyle.transform : '',
+              settledFont: settledStyle ? settledStyle.fontSize : '',
+              settledOpacity: settledStyle ? settledStyle.opacity : '',
+              settledFilter: settledStyle ? settledStyle.filter : '',
+              beforeFont,
+              transition: activeStyle
+                ? activeStyle.transitionProperty + ' / ' + activeStyle.transitionDuration
+                : '',
+              futureFont: futureStyle ? futureStyle.fontSize : '',
+              futureOpacity: futureStyle ? futureStyle.opacity : '',
+              futureFilter: futureStyle ? futureStyle.filter : '',
+              pastCount: document.querySelectorAll('.lyrics-line.past').length,
+              centeredOffset: activeRect
+                ? Math.round(
+                    activeRect.top + activeRect.height / 2 - (scrollRect.top + scrollRect.height / 2),
+                  )
+                : null,
+              scrollTop: Math.round(document.getElementById('lyricsScroll').scrollTop),
+              mainOverflow: getComputedStyle(document.getElementById('main')).overflowY,
+              mainOpen: document.getElementById('main').classList.contains('lyrics-open'),
+              visibility: document.visibilityState,
+              rules: collectRules(),
+            }
+          }
+
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+          await sleep(600)
+          out.closedEsc = {
+            hidden: view.hidden,
+            buttonActive: btn.classList.contains('active'),
+            mainOpen: document.getElementById('main').classList.contains('lyrics-open'),
+            audioPaused: audio.paused,
+            audioTime: Math.round(audio.currentTime * 1000),
+            pageHidden: document.getElementById('hero').hidden,
+          }
+
+          btn.click()
+          await sleep(350)
+          out.reopened = {
+            hidden: view.hidden,
+            buttonActive: btn.classList.contains('active'),
+            mainOpen: document.getElementById('main').classList.contains('lyrics-open'),
+          }
+          btn.click()
+          await sleep(350)
+          out.closedBtn = {
+            hidden: view.hidden,
+            buttonActive: btn.classList.contains('active'),
+            mainOpen: document.getElementById('main').classList.contains('lyrics-open'),
+            audioPaused: audio.paused,
+            audioTime: Math.round(audio.currentTime * 1000),
+          }
+
+          if ((!streamInfo || !streamInfo.url || audio.readyState < 1) && playable) {
+            await startTrack(playable.item)
+            const started = await waitFor(
+              () => audio.readyState >= 2 && !audio.paused && audio.currentTime > 0.3,
+              30000,
+            )
+            const beforeTime = Math.round(audio.currentTime * 1000)
+            btn.click()
+            await sleep(700)
+            const openTime = Math.round(audio.currentTime * 1000)
+            const openPaused = audio.paused
+            btn.click()
+            await sleep(700)
+            out.playback = {
+              started,
+              beforeTime,
+              openTime,
+              openPaused,
+              advancedInLyrics: openTime > beforeTime,
+              stillPlaying: !audio.paused,
+              closedTime: Math.round(audio.currentTime * 1000),
+              advancedAfterClose: audio.currentTime * 1000 > openTime,
+            }
+          } else {
+            out.playback = {
+              usedMainTrack: true,
+              started: !audio.paused && audio.currentTime > 0.3,
+              openPaused: out.closedEsc.audioPaused,
+              stillPlaying: !out.closedBtn.audioPaused,
+            }
+          }
+
+          audio.pause()
+
+          const other = state.likes.find((item) => String(item.id) !== String(track.id))
+          if (other) {
+            btn.click()
+            await sleep(350)
+            await startTrack(other)
+            const refreshed = await waitFor(
+              () =>
+                String(state.lyrics.trackId) === String(other.id) &&
+                ['ready', 'empty', 'error'].includes(state.lyrics.status),
+              30000,
+            )
+            await sleep(400)
+            out.trackChange = {
+              refreshed,
+              open: !view.hidden,
+              buttonActive: btn.classList.contains('active'),
+              title: document.getElementById('lyricsTrackTitle').textContent,
+              expectedTitle: other.title,
+              trackId: state.lyrics.trackId,
+              expectedId: String(other.id),
+              status: state.lyrics.status,
+              lines: lyricsLineEls.length,
+              emptyVisible: !document.getElementById('lyricsEmpty').hidden,
+              emptyTitle: document.getElementById('lyricsEmptyTitle').textContent,
+            }
+          }
+
+          audio.volume = originalVolume
+
+          state.lyricsOpen = true
+          view.hidden = false
+          state.lyrics = {
+            trackId: String(track.id),
+            status: 'ready',
+            lines: parsePlainLyrics('Первая строка\\nВторая строка'),
+            synced: false,
+            source: 'LRCLIB',
+            error: '',
+            instrumental: false,
+            active: -1,
+          }
+          renderLyricsState()
+          await sleep(120)
+          out.plain = {
+            lines: document.querySelectorAll('.lyrics-line.plain').length,
+            buttons: document.querySelectorAll('button.lyrics-line').length,
+            source: source.hidden ? '' : source.textContent,
+          }
+
+          state.lyrics.status = 'empty'
+          state.lyrics.lines = []
+          renderLyricsState()
+          await sleep(120)
+          out.empty = {
+            visible: !document.getElementById('lyricsEmpty').hidden,
+            title: document.getElementById('lyricsEmptyTitle').textContent,
+            text: document.getElementById('lyricsEmptyText').textContent,
+            retryHidden: document.getElementById('lyricsRetry').hidden,
+          }
+
+          closeLyrics()
+          return out
+        })()`)
+        log(JSON.stringify(data, null, 2))
+      } catch (err) {
+        log('FAILED', (err && err.message) || String(err))
+      }
+      try {
+        fs.writeFileSync(
+          path.join(path.dirname(CONFIG_PATH), 'lyrics-probe.log'),
+          lines.join('\n'),
+          'utf8',
+        )
+      } catch {}
+      app.quit()
+      return
+    }
+
+    if (SELF_TEST) {
+      win.webContents.on('console-message', (_e, level, message) => {
+        console.log('[renderer]', message)
+      })
+      await new Promise((resolve) => {
+        if (win.webContents.isLoading()) win.webContents.once('did-finish-load', resolve)
+        else resolve()
+      })
+      setTimeout(runSelfTest, 400)
+    }
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+
+  app.on('before-quit', () => {
+    quitting = true
+    clearTimeout(boundsTimer)
+    saveWindowBounds()
+    closeWriteWindow()
+    if (rpc) rpc.stop()
+  })
+}

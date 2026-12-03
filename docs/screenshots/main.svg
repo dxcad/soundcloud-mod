@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" role="img" aria-labelledby="title desc">
+  <title id="title">SoundCloud Mod — главная</title>
+  <desc id="desc">Заглушка скриншота: главный экран с волной рекомендаций и списком треков.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d0d10"/>
+      <stop offset="0.55" stop-color="#121216"/>
+      <stop offset="1" stop-color="#09090b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ff5500" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ff5500" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hero" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff7a1a"/>
+      <stop offset="0.52" stop-color="#ff5500"/>
+      <stop offset="1" stop-color="#b92e00"/>
+    </linearGradient>
+    <linearGradient id="art1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb347"/>
+      <stop offset="1" stop-color="#ff3d00"/>
+    </linearGradient>
+    <linearGradient id="art2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7aa2ff"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="art3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e879f9"/>
+      <stop offset="1" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="art4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6ee7b7"/>
+      <stop offset="1" stop-color="#0ea5e9"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="800" fill="url(#bg)"/>
+  <circle cx="1120" cy="-60" r="430" fill="url(#glow)"/>
+
+  <!-- top bar -->
+  <rect x="0" y="0" width="1280" height="64" fill="#101013" stroke="#24242a" stroke-width="1"/>
+  <circle cx="34" cy="32" r="15" fill="#ff5500"/>
+  <path d="M24 34h4l3-8 4 14 3-9h5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="38" fill="#f4f4f5" font-family="'Segoe UI', Arial, sans-serif" font-size="17" font-weight="700">SoundCloud Mod</text>
+  <rect x="228" y="18" width="92" height="28" rx="14" fill="#1c1c22" stroke="#303038"/>
+  <text x="274" y="37" text-anchor="middle" fill="#ff9a66" font-family="'Segoe UI', Arial, sans-serif" font-size="12" font-weight="600">SC Classic</text>
+
+  <rect x="760" y="16" width="300" height="32" rx="16" fill="#1a1a20" stroke="#2b2b33"/>
+  <circle cx="780" cy="32" r="6" fill="none" stroke="#8b8b96" stroke-width="2"/>
+  <path d="m785 37 5 5" stroke="#8b8b96" stroke-width="2" stroke-linecap="round"/>
+  <text x="798" y="37" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="13">Поиск треков, артистов и плейлистов</text>
+
+  <rect x="1080" y="16" width="118" height="32" rx="16" fill="#1c1c22" stroke="#303038"/>
+  <circle cx="1100" cy="32" r="8" fill="#2a2a32"/>
+  <circle cx="1100" cy="29.5" r="2.6" fill="#9a9aa5"/>
+  <path d="M1094.8 37a5.2 5.2 0 0 1 10.4 0" fill="#9a9aa5"/>
+  <text x="1114" y="37" fill="#e8e8ee" font-family="'Segoe UI', Arial, sans-serif" font-size="12" font-weight="600">Войти</text>
+
+  <circle cx="1224" cy="24" r="4" fill="#3a3a44"/>
+  <circle cx="1238" cy="24" r="4" fill="#3a3a44"/>
+  <circle cx="1252" cy="24" r="4" fill="#3a3a44"/>
+
+  <!-- sidebar -->
+  <rect x="0" y="64" width="220" height="656" fill="#0d0d10" stroke="#1f1f25" stroke-width="1"/>
+  <rect x="16" y="92" width="188" height="40" rx="10" fill="#1d1d24"/>
+  <rect x="16" y="92" width="3" height="40" rx="1.5" fill="#ff5500"/>
+  <path d="M34 106l8 6-8 6" fill="none" stroke="#ff7a33" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="54" y="117" fill="#f2f2f5" font-family="'Segoe UI', Arial, sans-serif" font-size="14" font-weight="600">Главная</text>
+
+  <text x="54" y="165" fill="#b9b9c3" font-family="'Segoe UI', Arial, sans-serif" font-size="14">Волна</text>
+  <path d="M30 154c3 4 6 4 9 0s6-4 9 0" fill="none" stroke="#777782" stroke-width="1.8" stroke-linecap="round"/>
+  <text x="54" y="213" fill="#b9b9c3" font-family="'Segoe UI', Arial, sans-serif" font-size="14">Лайки</text>
+  <path d="M38 204c-4-4-8 1 0 6 8-5 4-10 0-6Z" fill="none" stroke="#777782" stroke-width="1.8" stroke-linejoin="round"/>
+  <text x="54" y="261" fill="#b9b9c3" font-family="'Segoe UI', Arial, sans-serif" font-size="14">Поиск</text>
+  <circle cx="38" cy="255" r="5" fill="none" stroke="#777782" stroke-width="1.8"/>
+  <path d="m42 259 5 5" stroke="#777782" stroke-width="1.8" stroke-linecap="round"/>
+
+  <text x="24" y="322" fill="#5f5f6b" font-family="'Segoe UI', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4">НЕДАВНЕЕ</text>
+  <rect x="24" y="340" width="28" height="28" rx="6" fill="url(#art2)"/>
+  <text x="62" y="352" fill="#d6d6de" font-family="'Segoe UI', Arial, sans-serif" font-size="12">Track Title</text>
+  <text x="62" y="366" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="10">Artist Name</text>
+
+  <rect x="24" y="384" width="28" height="28" rx="6" fill="url(#art3)"/>
+  <text x="62" y="396" fill="#d6d6de" font-family="'Segoe UI', Arial, sans-serif" font-size="12">Another Track</text>
+  <text x="62" y="410" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="10">Artist Name</text>
+
+  <rect x="24" y="428" width="28" height="28" rx="6" fill="url(#art4)"/>
+  <text x="62" y="440" fill="#d6d6de" font-family="'Segoe UI', Arial, sans-serif" font-size="12">Night Drive</text>
+  <text x="62" y="454" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="10">Artist Name</text>
+
+  <!-- main -->
+  <text x="256" y="118" fill="#f5f5f7" font-family="'Segoe UI', Arial, sans-serif" font-size="32" font-weight="700">Главная</text>
+  <text x="256" y="144" fill="#8b8b96" font-family="'Segoe UI', Arial, sans-serif" font-size="14">Твой SoundCloud без лишнего шума</text>
+
+  <!-- hero -->
+  <rect x="256" y="172" width="976" height="196" rx="18" fill="url(#hero)"/>
+  <circle cx="1120" cy="250" r="150" fill="#ffffff" opacity="0.07"/>
+  <circle cx="1170" cy="300" r="90" fill="#ffffff" opacity="0.06"/>
+  <text x="288" y="220" fill="#ffe7d8" font-family="'Segoe UI', Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="1.6">ПЕРСОНАЛЬНЫЕ РЕКОМЕНДАЦИИ</text>
+  <text x="288" y="266" fill="#ffffff" font-family="'Segoe UI', Arial, sans-serif" font-size="38" font-weight="800">Волна</text>
+  <text x="288" y="294" fill="#ffe3d3" font-family="'Segoe UI', Arial, sans-serif" font-size="14">Треки, похожие на то, что тебе уже нравится</text>
+  <rect x="288" y="314" width="132" height="36" rx="18" fill="#151518"/>
+  <path d="M308 326l10 6-10 6z" fill="#ff7a33"/>
+  <text x="326" y="337" fill="#ffffff" font-family="'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">Слушать</text>
+
+  <g opacity="0.9">
+    <rect x="720" y="258" width="7" height="34" rx="3.5" fill="#fff"/>
+    <rect x="736" y="242" width="7" height="66" rx="3.5" fill="#fff"/>
+    <rect x="752" y="226" width="7" height="98" rx="3.5" fill="#fff"/>
+    <rect x="768" y="248" width="7" height="54" rx="3.5" fill="#fff"/>
+    <rect x="784" y="232" width="7" height="86" rx="3.5" fill="#fff"/>
+    <rect x="800" y="254" width="7" height="42" rx="3.5" fill="#fff"/>
+    <rect x="816" y="220" width="7" height="110" rx="3.5" fill="#fff"/>
+    <rect x="832" y="240" width="7" height="70" rx="3.5" fill="#fff"/>
+    <rect x="848" y="260" width="7" height="30" rx="3.5" fill="#fff"/>
+    <rect x="864" y="230" width="7" height="90" rx="3.5" fill="#fff"/>
+    <rect x="880" y="250" width="7" height="50" rx="3.5" fill="#fff"/>
+    <rect x="896" y="236" width="7" height="78" rx="3.5" fill="#fff"/>
+    <rect x="912" y="258" width="7" height="34" rx="3.5" fill="#fff"/>
+    <rect x="928" y="244" width="7" height="62" rx="3.5" fill="#fff"/>
+    <rect x="944" y="226" width="7" height="98" rx="3.5" fill="#fff"/>
+    <rect x="960" y="252" width="7" height="46" rx="3.5" fill="#fff"/>
+    <rect x="976" y="238" width="7" height="74" rx="3.5" fill="#fff"/>
+    <rect x="992" y="260" width="7" height="30" rx="3.5" fill="#fff"/>
+  </g>
+
+  <!-- section -->
+  <text x="256" y="410" fill="#f0f0f4" font-family="'Segoe UI', Arial, sans-serif" font-size="20" font-weight="700">Популярное сейчас</text>
+  <text x="1232" y="410" text-anchor="end" fill="#ff8a4c" font-family="'Segoe UI', Arial, sans-serif" font-size="12" font-weight="600">Смотреть все</text>
+
+  <!-- track rows -->
+  <g>
+    <rect x="256" y="430" width="976" height="62" rx="12" fill="#141419" stroke="#232329"/>
+    <rect x="270" y="440" width="42" height="42" rx="9" fill="url(#art1)"/>
+    <text x="326" y="456" fill="#f0f0f4" font-family="'Segoe UI', Arial, sans-serif" font-size="14" font-weight="600">Track Title</text>
+    <text x="326" y="474" fill="#8a8a95" font-family="'Segoe UI', Arial, sans-serif" font-size="11">Artist Name</text>
+    <text x="1206" y="465" text-anchor="end" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="12">3:42</text>
+    <circle cx="1166" cy="461" r="16" fill="#1e1e25"/>
+    <path d="M1162 454l9 7-9 7z" fill="#ff7a33"/>
+  </g>
+  <g>
+    <rect x="256" y="502" width="976" height="62" rx="12" fill="#141419" stroke="#232329"/>
+    <rect x="270" y="512" width="42" height="42" rx="9" fill="url(#art2)"/>
+    <text x="326" y="528" fill="#f0f0f4" font-family="'Segoe UI', Arial, sans-serif" font-size="14" font-weight="600">Another Track</text>
+    <text x="326" y="546" fill="#8a8a95" font-family="'Segoe UI', Arial, sans-serif" font-size="11">Artist Name</text>
+    <text x="1206" y="537" text-anchor="end" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="12">4:08</text>
+    <circle cx="1166" cy="533" r="16" fill="#1e1e25"/>
+    <path d="M1162 526l9 7-9 7z" fill="#ff7a33"/>
+  </g>
+  <g>
+    <rect x="256" y="574" width="976" height="62" rx="12" fill="#141419" stroke="#232329"/>
+    <rect x="270" y="584" width="42" height="42" rx="9" fill="url(#art3)"/>
+    <text x="326" y="600" fill="#f0f0f4" font-family="'Segoe UI', Arial, sans-serif" font-size="14" font-weight="600">Night Drive</text>
+    <text x="326" y="618" fill="#8a8a95" font-family="'Segoe UI', Arial, sans-serif" font-size="11">Artist Name</text>
+    <text x="1206" y="609" text-anchor="end" fill="#777782" font-family="'Segoe UI', Arial, sans-serif" font-size="12">2:56</text>
+    <circle cx="1166" cy="605" r="16" fill="#1e1e25"/>
+    <path d="M1162 598l9 7-9 7z" fill="#ff7a33"/>
+  </g>
+
+  <!-- player bar -->
+  <rect x="0" y="720" width="1280" height="80" fill="#101013" stroke="#24242a" stroke-width="1"/>
+  <rect x="24" y="736" width="48" height="48" rx="10" fill="url(#art1)"/>
+  <text x="86" y="754" fill="#f0f0f4" font-family="'Segoe UI', Arial, sans-serif" font-size="13" font-weight="600">Track Title</text>
+  <text x="86" y="771" fill="#8a8a95" font-family="'Segoe UI', Arial, sans-serif" font-size="11">Artist Name</text>
+  <circle cx="614" cy="760" r="20" fill="#ff5500"/>
+  <path d="M610 752l12 8-12 8z" fill="#fff"/>
+  <circle cx="556" cy="760" r="12" fill="none" stroke="#6b6b76" stroke-width="1.6"/>
+  <path d="M560 754l-7 6 7 6" fill="none" stroke="#6b6b76" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="672" cy="760" r="12" fill="none" stroke="#6b6b76" stroke-width="1.6"/>
+  <path d="M668 754l7 6-7 6" fill="none" stroke="#6b6b76" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="700" y="758" width="380" height="4" rx="2" fill="#2a2a32"/>
+  <rect x="700" y="758" width="156" height="4" rx="2" fill="#ff5500"/>
+  <circle cx="856" cy="760" r="5" fill="#ff5500"/>
+  <text x="700" y="778" fill="#6f6f7a" font-family="'Segoe UI', Arial, sans-serif" font-size="10">1:24</text>
+  <text x="1080" y="778" text-anchor="end" fill="#6f6f7a" font-family="'Segoe UI', Arial, sans-serif" font-size="10">3:42</text>
+  <path d="M1140 756h14v8h-14z" fill="none" stroke="#8a8a95" stroke-width="1.5"/>
+  <path d="M1154 758l6-4v12l-6-4z" fill="#8a8a95"/>
+  <rect x="1174" y="760" width="80" height="4" rx="2" fill="#2a2a32"/>
+  <rect x="1174" y="760" width="52" height="4" rx="2" fill="#8a8a95"/>
+</svg>
