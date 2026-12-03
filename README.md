@@ -8,18 +8,6 @@
 
 ---
 
-## Скриншоты
-
-> Замените SVG-заглушки в `docs/screenshots/` на свои PNG-скриншоты и обновите пути ниже.
-
-| Главная | Плеер и текст |
-| --- | --- |
-| ![Главная](docs/screenshots/main.svg) | ![Плеер](docs/screenshots/player.svg) |
-| **Кастомизация** | **Профиль и репосты** |
-| ![Кастомизация](docs/screenshots/customizer.svg) | ![Профиль](docs/screenshots/profile.svg) |
-
----
-
 ## Возможности
 
 ### Музыка
@@ -175,7 +163,6 @@ git push -u origin main
 ```text
 soundcloud-mod/
 ├─ assets/                 # иконка приложения
-├─ docs/screenshots/       # скриншоты для README
 ├─ src/
 │  ├─ app.js               # логика интерфейса и плеера
 │  ├─ index.html           # разметка
