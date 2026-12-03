@@ -2443,9 +2443,10 @@ async function fetchLatestReleaseTag() {
   if (direct) return decodeURIComponent(direct[1])
 
   // Electron net.fetch может не отдать конечный URL после редиректа,
-  // поэтому ищем ссылку на тег в HTML страницы релиза.
+  // поэтому ищем ссылку на тег в HTML страницы релиза. Берём только
+  // версионные теги, чтобы не поймать служебный шаблон route-pattern.
   const html = await response.text()
-  const bodyMatch = html.match(/\/releases\/tag\/([^"'?#\s]+)/i)
+  const bodyMatch = html.match(/\/releases\/tag\/(v?\d[0-9A-Za-z._-]*)/i)
   if (bodyMatch) return decodeURIComponent(bodyMatch[1])
 
   // Крайний случай — читаем Atom-ленту релизов.

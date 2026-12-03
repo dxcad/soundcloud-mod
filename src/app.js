@@ -666,8 +666,13 @@ function showUpdateCard(info) {
 async function checkForAppUpdates({ force = false, manual = false } = {}) {
   if (!api.checkUpdates) return null
   const result = await api.checkUpdates({ force })
-  if (result && result.available && (manual || !updateWasDismissed(result.version))) {
-    showUpdateCard(result)
+  if (result && result.available) {
+    if (els.updateStatus) els.updateStatus.textContent = `Доступна версия ${result.version}`
+    if (manual || !updateWasDismissed(result.version)) showUpdateCard(result)
+  } else if (result && !result.skipped && els.updateStatus) {
+    els.updateStatus.textContent = result.error
+      ? 'Не удалось проверить обновления'
+      : 'У вас последняя версия'
   }
   return result
 }
