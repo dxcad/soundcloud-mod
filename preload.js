@@ -44,4 +44,5 @@ contextBridge.exposeInMainWorld('scApi', {
   windowAction: (action) => ipcRenderer.invoke('win:action', action),
   onWindowState: (cb) => ipcRenderer.on('win:state', (_event, state) => cb(state)),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
+  checkUpdates: (options) => ipcRenderer.invoke('app:check-updates', options),
 })

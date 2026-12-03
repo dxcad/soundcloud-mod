@@ -727,6 +727,14 @@
                 <div><span>Node.js</span><b id="verNode">—</b></div>
               </div>
 
+              <div class="set-row">
+                <div class="label">
+                  <b>Обновления</b>
+                  <span id="updateStatus">Проверка выполняется при запуске</span>
+                </div>
+                <button class="btn" id="checkUpdates" type="button">Проверить</button>
+              </div>
+
               <h3>Файлы</h3>
               <div class="path-box" id="configPath">—</div>
               <div class="set-row no-border">
@@ -756,6 +764,22 @@
           </div>
           <div class="acc-body" id="accBody"></div>
         </div>
+      </div>
+
+      <div class="update-card" id="updateCard" hidden>
+        <div class="update-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v11" />
+            <path d="m7.5 9.5 4.5 4.5 4.5-4.5" />
+            <path d="M5 20h14" />
+          </svg>
+        </div>
+        <div class="update-copy">
+          <b id="updateTitle">Вышло обновление</b>
+          <span id="updateText"></span>
+        </div>
+        <button class="btn primary update-download" id="updateDownload" type="button">Скачать</button>
+        <button class="update-close" id="updateClose" type="button" title="Скрыть">&#10005;</button>
       </div>
 
       <div class="toast" id="toast"></div>

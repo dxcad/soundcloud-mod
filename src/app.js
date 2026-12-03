@@ -79,6 +79,13 @@ const els = {
   lyricsEditorDelete: $('#lyricsEditorDelete'),
 
   toast: $('#toast'),
+  updateCard: $('#updateCard'),
+  updateTitle: $('#updateTitle'),
+  updateText: $('#updateText'),
+  updateDownload: $('#updateDownload'),
+  updateClose: $('#updateClose'),
+  updateStatus: $('#updateStatus'),
+  checkUpdates: $('#checkUpdates'),
 
   navHome: $('#navHome'),
   navWave: $('#navWave'),
@@ -627,6 +634,42 @@ function showToast(message) {
   els.toast.classList.add('show')
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => els.toast.classList.remove('show'), 4200)
+}
+
+const UPDATE_DISMISS_KEY = 'sc_update_dismissed_v1'
+
+function updateWasDismissed(version) {
+  try {
+    return localStorage.getItem(UPDATE_DISMISS_KEY) === String(version || '')
+  } catch {
+    return false
+  }
+}
+
+function showUpdateCard(info) {
+  if (!els.updateCard || !info) return
+  els.updateTitle.textContent = 'Вышло обновление ' + info.version
+  els.updateText.textContent =
+    'У вас установлена ' + info.current + '. Скачайте новую версию с GitHub.'
+  els.updateCard.hidden = false
+  els.updateDownload.onclick = () => {
+    if (info.url) api.openExternal(info.url).catch(() => {})
+  }
+  els.updateClose.onclick = () => {
+    els.updateCard.hidden = true
+    try {
+      localStorage.setItem(UPDATE_DISMISS_KEY, String(info.version || ''))
+    } catch {}
+  }
+}
+
+async function checkForAppUpdates({ force = false, manual = false } = {}) {
+  if (!api.checkUpdates) return null
+  const result = await api.checkUpdates({ force })
+  if (result && result.available && (manual || !updateWasDismissed(result.version))) {
+    showUpdateCard(result)
+  }
+  return result
 }
 
 // IPC-ошибки приходят с префиксом «Error invoking remote method…» — убираем его,
@@ -5622,6 +5665,36 @@ function wireCustomizer() {
   }
 }
 
+function wireUpdates() {
+  if (!els.checkUpdates) return
+  els.checkUpdates.addEventListener('click', async () => {
+    els.checkUpdates.disabled = true
+    els.checkUpdates.textContent = 'Проверяю…'
+    if (els.updateStatus) els.updateStatus.textContent = 'Связываюсь с GitHub…'
+    try {
+      const result = await checkForAppUpdates({ force: true, manual: true })
+      if (result && result.available) {
+        if (els.updateStatus) els.updateStatus.textContent = `Доступна версия ${result.version}`
+      } else if (result && result.skipped) {
+        if (els.updateStatus) els.updateStatus.textContent = 'Проверка доступна в собранной версии'
+        showToast('Проверка обновлений доступна в собранной версии')
+      } else if (result && result.error) {
+        if (els.updateStatus) els.updateStatus.textContent = 'Не удалось проверить обновления'
+        showToast('Не удалось проверить обновления')
+      } else {
+        if (els.updateStatus) els.updateStatus.textContent = 'У вас последняя версия'
+        showToast('У вас последняя версия')
+      }
+    } catch {
+      if (els.updateStatus) els.updateStatus.textContent = 'Не удалось проверить обновления'
+      showToast('Не удалось проверить обновления')
+    } finally {
+      els.checkUpdates.disabled = false
+      els.checkUpdates.textContent = 'Проверить'
+    }
+  })
+}
+
 function wireSettings() {
   $$('.nav-item', els.settingsNav).forEach((button) => {
     button.addEventListener('click', () => selectSection(button.dataset.section))
@@ -6029,6 +6102,7 @@ function init() {
   wireLyrics()
   wireCustomizer()
   wireSettings()
+  wireUpdates()
   wireAppearance()
   applyCustomizer()
   applyAppearance()
@@ -6059,6 +6133,10 @@ function init() {
     .rpcStatus()
     .then(applyRpcState)
     .catch(() => {})
+
+  setTimeout(() => {
+    checkForAppUpdates().catch(() => {})
+  }, 3000)
 }
 
 init()

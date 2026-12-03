@@ -10,6 +10,18 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 const API = 'https://api-v2.soundcloud.com'
 
+// Проверка обновлений через GitHub Releases.
+// В релизной сборке проверяем автоматически при запуске, в dev — только
+// с SC_UPDATE_CHECK=1 (удобно для тестов).
+const UPDATE_REPO = process.env.SC_UPDATE_REPO || 'dxcad/soundcloud-mod'
+const UPDATE_LATEST_URL =
+  process.env.SC_UPDATE_URL || `https://github.com/${UPDATE_REPO}/releases/latest`
+const UPDATE_ATOM_URL = `https://github.com/${UPDATE_REPO}/releases.atom`
+const UPDATE_CACHE_MS = 6 * 60 * 60 * 1000
+const UPDATE_TEST_TAG = !app.isPackaged
+  ? String(process.env.SC_UPDATE_TEST_TAG || '').trim()
+  : ''
+
 // Имя приложения определяет папку данных (%APPDATA%\SoundCloud Mod).
 app.setName('SoundCloud Mod')
 app.setAppUserModelId('com.soundcloudmod.desktop')
@@ -2365,6 +2377,122 @@ function createWindow() {
   })
 }
 
+/* ------------------------------------------------------------- updates */
+
+let updateCache = null
+let updateCheckedAt = 0
+let updateCheckPromise = null
+
+function versionParts(value) {
+  return String(value || '')
+    .trim()
+    .replace(/^v/i, '')
+    .split(/[.+-]/)
+    .map((part) => {
+      const number = Number.parseInt(part, 10)
+      return Number.isFinite(number) ? number : 0
+    })
+}
+
+function isNewerVersion(candidate, current) {
+  const next = versionParts(candidate)
+  const now = versionParts(current)
+  const length = Math.max(next.length, now.length)
+  for (let index = 0; index < length; index += 1) {
+    const a = next[index] || 0
+    const b = now[index] || 0
+    if (a !== b) return a > b
+  }
+  return false
+}
+
+function updateResultFromTag(tag, current) {
+  const version = String(tag || '').replace(/^v/i, '')
+  return {
+    available: isNewerVersion(version, current),
+    current,
+    version,
+    tag: String(tag || ''),
+    url: `https://github.com/${UPDATE_REPO}/releases/tag/${encodeURIComponent(tag)}`,
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await net.fetch(url, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function fetchLatestReleaseTag() {
+  const headers = {
+    'User-Agent': `SoundCloudMod/${app.getVersion()} (update check)`,
+    Accept: 'text/html,application/xhtml+xml',
+  }
+  const response = await fetchWithTimeout(UPDATE_LATEST_URL, {
+    headers,
+    redirect: 'follow',
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+
+  const finalUrl = response.url || ''
+  const direct = finalUrl.match(/\/releases\/tag\/([^/?#]+)/i)
+  if (direct) return decodeURIComponent(direct[1])
+
+  // Electron net.fetch может не отдать конечный URL после редиректа,
+  // поэтому ищем ссылку на тег в HTML страницы релиза.
+  const html = await response.text()
+  const bodyMatch = html.match(/\/releases\/tag\/([^"'?#\s]+)/i)
+  if (bodyMatch) return decodeURIComponent(bodyMatch[1])
+
+  // Крайний случай — читаем Atom-ленту релизов.
+  const atom = await fetchWithTimeout(UPDATE_ATOM_URL, {
+    headers: { ...headers, Accept: 'application/atom+xml' },
+  })
+  if (!atom.ok) throw new Error(`HTTP ${atom.status}`)
+  const xml = await atom.text()
+  const match = xml.match(/<link[^>]+href="[^"]*\/releases\/tag\/([^"]+)"/i)
+  if (!match) throw new Error('Не удалось найти релиз')
+  return decodeURIComponent(match[1])
+}
+
+async function checkForUpdates({ force = false } = {}) {
+  const current = app.getVersion()
+
+  if (SELF_TEST) return { available: false, current, skipped: true }
+  if (!app.isPackaged && process.env.SC_UPDATE_CHECK !== '1') {
+    return { available: false, current, skipped: true }
+  }
+
+  if (!force && updateCache && Date.now() - updateCheckedAt < UPDATE_CACHE_MS) {
+    return updateCache
+  }
+  if (updateCheckPromise) return updateCheckPromise
+
+  updateCheckPromise = (async () => {
+    try {
+      const tag = UPDATE_TEST_TAG || (await fetchLatestReleaseTag())
+      const result = updateResultFromTag(tag, current)
+      updateCache = result
+      updateCheckedAt = Date.now()
+      return result
+    } catch (err) {
+      return {
+        available: false,
+        current,
+        error: (err && err.message) || 'update check failed',
+      }
+    } finally {
+      updateCheckPromise = null
+    }
+  })()
+
+  return updateCheckPromise
+}
+
 /* --------------------------------------------------------------------- IPC */
 
 ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
@@ -2760,6 +2888,10 @@ ipcMain.handle('app:open-external', async (_event, url) => {
   if (/^https?:\/\//i.test(String(url))) await shell.openExternal(url)
   return { ok: true }
 })
+
+ipcMain.handle('app:check-updates', (_event, options = {}) =>
+  checkForUpdates({ force: Boolean(options && options.force) }),
+)
 
 /* --------------------------------------------------------------- self-test */
 
