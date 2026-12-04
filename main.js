@@ -419,57 +419,291 @@ function mapYouTubeTrack(item, details) {
   }
 }
 
+async function searchYouTubeApi(query, key, limit = 20) {
+  const searchParams = new URLSearchParams({
+    part: 'snippet',
+    type: 'video',
+    maxResults: String(Math.min(Math.max(limit, 1), 25)),
+    q: query,
+    videoCategoryId: '10',
+    videoEmbeddable: 'true',
+    key,
+    order: 'relevance',
+    safeSearch: 'moderate',
+  })
+  const search = await youtubeApiGet(
+    'https://www.googleapis.com/youtube/v3/search?' + searchParams.toString(),
+  )
+
+  const items = Array.isArray(search.items) ? search.items : []
+  const pairs = items
+    .map((item) => ({
+      item,
+      id: String((item.id && item.id.videoId) || ''),
+    }))
+    .filter((pair) => pair.id)
+  const ids = pairs.map((pair) => pair.id)
+  if (!ids.length) return []
+
+  const detailsParams = new URLSearchParams({
+    part: 'snippet,contentDetails',
+    id: ids.join(','),
+    key,
+  })
+  const details = await youtubeApiGet(
+    'https://www.googleapis.com/youtube/v3/videos?' + detailsParams.toString(),
+  )
+  const byId = new Map(
+    (Array.isArray(details.items) ? details.items : []).map((item) => [
+      String(item.id),
+      item,
+    ]),
+  )
+
+  return pairs.map((pair) => mapYouTubeTrack(pair.item, byId.get(pair.id))).filter(Boolean)
+}
+
+// Извлекаем JSON-объект начиная с позиции start, корректно пропуская строки.
+function extractJsonObject(text, start) {
+  let depth = 0
+  let inString = false
+  let escaped = false
+
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      continue
+    }
+    if (char === '{') depth++
+    else if (char === '}') {
+      depth--
+      if (depth === 0) return text.slice(start, i + 1)
+    }
+  }
+
+  return ''
+}
+
+function extractYouTubeInitialData(html) {
+  const marker =
+    /(?:var\s+)?(?:window(?:\[["']ytInitialData["']\]|\.ytInitialData)\s*=|ytInitialData\s*=)\s*\{/.exec(
+      html,
+    )
+  if (!marker) return null
+  const start = html.indexOf('{', marker.index)
+  const json = extractJsonObject(html, start)
+  if (!json) return null
+  return JSON.parse(json)
+}
+
+function youtubeText(value) {
+  if (!value) return ''
+  if (typeof value === 'string') return value
+  if (typeof value.simpleText === 'string') return value.simpleText
+  if (Array.isArray(value.runs)) {
+    return value.runs.map((run) => (run && run.text) || '').join('')
+  }
+  return ''
+}
+
+function parseYouTubeClock(value) {
+  const text = String(value || '').trim()
+  if (!text || /live/i.test(text)) return 0
+
+  const match = text.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/)
+  if (!match) return 0
+  const first = Number(match[1]) || 0
+  const second = Number(match[2]) || 0
+  const third = Number(match[3]) || 0
+  return match[3] != null
+    ? ((first * 60 + second) * 60 + third) * 1000
+    : (first * 60 + second) * 1000
+}
+
+function collectYouTubeVideos(node, out, seen, limit) {
+  if (!node || typeof node !== 'object' || out.length >= limit) return
+
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (out.length >= limit) break
+      collectYouTubeVideos(item, out, seen, limit)
+    }
+    return
+  }
+
+  if (Object.prototype.hasOwnProperty.call(node, 'videoRenderer')) {
+    const renderer = node.videoRenderer
+    const videoId = String((renderer && renderer.videoId) || '')
+    if (videoId && !renderer.upcomingEventData && !seen.has(videoId)) {
+      seen.add(videoId)
+      out.push(renderer)
+    }
+    return
+  }
+
+  for (const value of Object.values(node)) {
+    if (out.length >= limit) break
+    collectYouTubeVideos(value, out, seen, limit)
+  }
+}
+
+function mapKeylessYouTubeTrack(video) {
+  const videoId = String((video && video.videoId) || '')
+  if (!videoId) return null
+
+  const owner =
+    youtubeText(video.ownerText) ||
+    youtubeText(video.longBylineText) ||
+    youtubeText(video.shortBylineText) ||
+    'YouTube'
+  const channelId =
+    (video.ownerText &&
+      video.ownerText.runs &&
+      video.ownerText.runs[0] &&
+      video.ownerText.runs[0].navigationEndpoint &&
+      video.ownerText.runs[0].navigationEndpoint.browseEndpoint &&
+      video.ownerText.runs[0].navigationEndpoint.browseEndpoint.browseId) ||
+    ''
+  const thumbnails = (video.thumbnail && video.thumbnail.thumbnails) || []
+  const thumb = thumbnails.length ? thumbnails[thumbnails.length - 1].url : ''
+  const lengthText =
+    (video.lengthText && video.lengthText.simpleText) ||
+    (video.lengthText &&
+      video.lengthText.accessibility &&
+      video.lengthText.accessibility.accessibilityData &&
+      video.lengthText.accessibility.accessibilityData.label) ||
+    ''
+  const overlayTime = (video.thumbnailOverlays || []).find(
+    (item) => item && item.thumbnailOverlayTimeStatusRenderer,
+  )
+  const overlayText = overlayTime
+    ? youtubeText(overlayTime.thumbnailOverlayTimeStatusRenderer.text)
+    : ''
+
+  return {
+    id: 'yt:' + videoId,
+    source: 'youtube',
+    videoId,
+    title: youtubeText(video.title) || 'Без названия',
+    user: owner,
+    userId: 0,
+    userPermalink: channelId ? 'https://www.youtube.com/channel/' + channelId : '',
+    permalink: 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId),
+    artwork: thumb || 'https://i.ytimg.com/vi/' + videoId + '/hqdefault.jpg',
+    duration: parseYouTubeClock(lengthText || overlayText),
+    plays: 0,
+    likes: 0,
+    reposts: 0,
+    comments: 0,
+    genre: '',
+    createdAt: youtubeText(video.publishedTimeText),
+    policy: 'ALLOW',
+    streamable: true,
+    goPlus: false,
+  }
+}
+
+async function searchYouTubeKeyless(query, limit = 20) {
+  const url =
+    'https://www.youtube.com/results?search_query=' +
+    encodeURIComponent(query) +
+    '&hl=en&sp=EgIQAQ%3D%3D'
+  const headers = {
+    'User-Agent': UA,
+    'Accept-Language': 'en-US,en;q=0.9',
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  }
+
+  let res
+  try {
+    res = await net.fetch(url, { headers, signal: AbortSignal.timeout(20000) })
+  } catch (chromiumError) {
+    try {
+      res = await fetch(url, { headers, signal: AbortSignal.timeout(20000) })
+    } catch (nodeError) {
+      const reason =
+        (nodeError.cause && nodeError.cause.code) ||
+        nodeError.message ||
+        chromiumError.message
+      throw new Error('YouTube недоступен: ' + reason)
+    }
+  }
+
+  if (!res.ok) throw new Error('YouTube вернул HTTP ' + res.status)
+  const html = await res.text()
+  const data = extractYouTubeInitialData(html)
+  if (!data) throw new Error('не удалось разобрать страницу поиска YouTube')
+
+  const videos = []
+  collectYouTubeVideos(data, videos, new Set(), Math.min(Math.max(limit, 1), 25))
+  return videos.map(mapKeylessYouTubeTrack).filter(Boolean)
+}
+
 async function searchYouTube(query, apiKey, limit = 20) {
   const key = String(apiKey || '').trim()
-  if (!key) return { configured: false, tracks: [], error: '' }
+
+  if (key) {
+    try {
+      const tracks = await searchYouTubeApi(query, key, limit)
+      return {
+        configured: true,
+        available: true,
+        mode: 'api',
+        tracks,
+        error: '',
+        warning: '',
+      }
+    } catch (err) {
+      const apiError = youtubeErrorMessage(err)
+      try {
+        const tracks = await searchYouTubeKeyless(query, limit)
+        return {
+          configured: true,
+          available: true,
+          mode: 'keyless',
+          tracks,
+          error: '',
+          warning: apiError,
+        }
+      } catch {
+        return {
+          configured: true,
+          available: false,
+          mode: 'api',
+          tracks: [],
+          error: apiError,
+          warning: '',
+        }
+      }
+    }
+  }
 
   try {
-    const searchParams = new URLSearchParams({
-      part: 'snippet',
-      type: 'video',
-      maxResults: String(Math.min(Math.max(limit, 1), 25)),
-      q: query,
-      videoCategoryId: '10',
-      key,
-      order: 'relevance',
-      safeSearch: 'none',
-    })
-    const search = await youtubeApiGet(
-      'https://www.googleapis.com/youtube/v3/search?' + searchParams.toString(),
-    )
-
-    const items = Array.isArray(search.items) ? search.items : []
-    const pairs = items
-      .map((item) => ({
-        item,
-        id: String((item.id && item.id.videoId) || ''),
-      }))
-      .filter((pair) => pair.id)
-    const ids = pairs.map((pair) => pair.id)
-    if (!ids.length) return { configured: true, tracks: [], error: '' }
-
-    const detailsParams = new URLSearchParams({
-      part: 'snippet,contentDetails',
-      id: ids.join(','),
-      key,
-    })
-    const details = await youtubeApiGet(
-      'https://www.googleapis.com/youtube/v3/videos?' + detailsParams.toString(),
-    )
-    const byId = new Map(
-      (Array.isArray(details.items) ? details.items : []).map((item) => [
-        String(item.id),
-        item,
-      ]),
-    )
-
-    const tracks = pairs
-      .map((pair) => mapYouTubeTrack(pair.item, byId.get(pair.id)))
-      .filter(Boolean)
-
-    return { configured: true, tracks, error: '' }
+    const tracks = await searchYouTubeKeyless(query, limit)
+    return {
+      configured: false,
+      available: true,
+      mode: 'keyless',
+      tracks,
+      error: '',
+      warning: '',
+    }
   } catch (err) {
-    return { configured: true, tracks: [], error: youtubeErrorMessage(err) }
+    return {
+      configured: false,
+      available: false,
+      mode: 'keyless',
+      tracks: [],
+      error: 'встроенный поиск YouTube недоступен: ' + ((err && err.message) || 'ошибка'),
+      warning: '',
+    }
   }
 }
 
@@ -2903,7 +3137,21 @@ async function checkForUpdates({ force = false } = {}) {
 
 ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
   const query = String(q || '').trim()
-  if (!query) return { tracks: [], users: [], next: false, youtube: { configured: false, tracks: [], error: '' } }
+  if (!query) {
+    return {
+      tracks: [],
+      users: [],
+      next: false,
+      youtube: {
+        configured: false,
+        available: true,
+        mode: 'keyless',
+        tracks: [],
+        error: '',
+        warning: '',
+      },
+    }
+  }
 
   const youtubeKey = String(config.youtubeApiKey || '').trim()
   const [tracksResult, usersResult, youtubeResult] = await Promise.allSettled([
@@ -2916,7 +3164,14 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
     // YouTube отдаём только для первой страницы: поиск в приложении
     // не листается, а дублировать выдачу при offset > 0 не нужно.
     offset > 0
-      ? Promise.resolve({ configured: Boolean(youtubeKey), tracks: [], error: '' })
+      ? Promise.resolve({
+          configured: Boolean(youtubeKey),
+          available: true,
+          mode: youtubeKey ? 'api' : 'keyless',
+          tracks: [],
+          error: '',
+          warning: '',
+        })
       : searchYouTube(query, youtubeKey),
   ])
 
@@ -2931,7 +3186,14 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
   const youtube =
     youtubeResult.status === 'fulfilled'
       ? youtubeResult.value
-      : { configured: Boolean(youtubeKey), tracks: [], error: 'YouTube недоступен' }
+      : {
+          configured: Boolean(youtubeKey),
+          available: false,
+          mode: youtubeKey ? 'api' : 'keyless',
+          tracks: [],
+          error: 'YouTube недоступен',
+          warning: '',
+        }
 
   return {
     tracks: (data.collection || []).map(mapTrack).filter(Boolean),
@@ -2944,6 +3206,13 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
 ipcMain.handle('yt:bridge', async () => {
   const bridge = await ensureYoutubeBridge()
   return { url: bridge.url }
+})
+
+// Отдельная проверка YouTube для кнопки в настройках: не зависит от
+// доступности SoundCloud и не ждёт его ответа.
+ipcMain.handle('yt:search', async (_event, q) => {
+  const query = String(q || '').trim() || 'lofi'
+  return searchYouTube(query, config.youtubeApiKey)
 })
 
 ipcMain.handle('sc:resolve', async (_event, url) => {
@@ -3243,6 +3512,7 @@ function settingsPayload() {
     youtube: {
       apiKey: config.youtubeApiKey || '',
       configured: Boolean(String(config.youtubeApiKey || '').trim()),
+      available: true,
     },
     versions: {
       app: app.getVersion(),

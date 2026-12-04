@@ -3642,7 +3642,14 @@ async function doSearch(rawQuery) {
     } else {
       const result = await api.search(query)
       const users = result.users || []
-      const youtube = result.youtube || { configured: false, tracks: [], error: '' }
+      const youtube = result.youtube || {
+        configured: false,
+        available: false,
+        mode: 'keyless',
+        tracks: [],
+        error: '',
+        warning: '',
+      }
       const soundcloudTracks = (result.tracks || []).map((track) => ({
         ...track,
         source: track.source || 'soundcloud',
@@ -3683,15 +3690,20 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
   const fragment = document.createDocumentFragment()
   let tracksHost = null
 
-  if (options.youtube && (!options.youtube.configured || options.youtube.error)) {
+  const youtubeNotice =
+    options.youtube &&
+    (options.youtube.error
+      ? `<b>YouTube:</b> ${esc(options.youtube.error)}`
+      : options.youtube.warning
+        ? `<b>YouTube:</b> ключ не сработал (${esc(options.youtube.warning)}). Используется встроенный поиск.`
+        : '')
+
+  if (youtubeNotice) {
     const note = document.createElement('div')
     note.className = 'search-source-note'
     note.innerHTML =
-      '<span>' +
-      (!options.youtube.configured
-        ? '<b>YouTube не подключён.</b> Добавьте API-ключ в настройках, чтобы искать сразу на двух площадках.'
-        : `<b>YouTube:</b> ${esc(options.youtube.error)}`) +
-      '</span><button class="btn tiny" type="button">Настройки</button>'
+      '<span>' + youtubeNotice + '</span>' +
+      '<button class="btn tiny" type="button">Настройки</button>'
     note.querySelector('button').addEventListener('click', () => openSettings('youtube'))
     fragment.appendChild(note)
   }
@@ -6023,10 +6035,13 @@ function applyPayload(payload) {
       els.cfgYoutubeKey.value = payload.youtube.apiKey || ''
     }
     els.ytDot.classList.remove('err')
-    els.ytDot.classList.toggle('on', Boolean(payload.youtube.configured))
-    els.ytStatus.textContent = payload.youtube.configured
-      ? 'Ключ сохранён — YouTube ищется параллельно с SoundCloud'
-      : 'Ключ не задан — поиск работает только в SoundCloud'
+    const available = payload.youtube.available !== false
+    els.ytDot.classList.toggle('on', available)
+    els.ytStatus.textContent = !available
+      ? 'YouTube недоступен — проверьте сеть или укажите API-ключ'
+      : payload.youtube.configured
+        ? 'Ключ сохранён — используется официальный YouTube Data API v3'
+        : 'Работает встроенный поиск без ключа (можно указать свой API-ключ для повышенной стабильности)'
   }
   if (payload.versions) {
     els.verApp.textContent = payload.versions.app || '—'
@@ -6376,18 +6391,26 @@ function wireSettings() {
     els.ytVerify.disabled = true
     els.ytVerify.textContent = 'Проверяю…'
     els.ytDot.classList.remove('on', 'err')
-    els.ytStatus.textContent = 'Сохраняю ключ и отправляю тестовый поиск…'
+    els.ytStatus.textContent = 'Проверяю поиск YouTube…'
     try {
       await saveTextFields()
-      const result = await api.search('lofi')
-      const youtube = (result && result.youtube) || {}
+      const youtube = (await api.youtubeSearch('lofi')) || {}
       if (youtube.error) throw new Error(youtube.error)
-      if (!youtube.configured) throw new Error('ключ не сохранён')
       const count = (youtube.tracks || []).length
       els.ytDot.classList.add('on')
-      els.ytStatus.textContent = count
-        ? `YouTube работает · найдено ${count} видео`
-        : 'Ключ принят, но YouTube не вернул видео по тестовому запросу'
+      if (youtube.warning) {
+        els.ytStatus.textContent =
+          `Ключ не сработал: ${youtube.warning}. Используется встроенный поиск` +
+          (count ? ` · найдено ${count} видео` : '')
+      } else if (youtube.mode === 'api') {
+        els.ytStatus.textContent = count
+          ? `Официальный API работает · найдено ${count} видео`
+          : 'Официальный API работает, но по тестовому запросу ничего не найдено'
+      } else {
+        els.ytStatus.textContent = count
+          ? `Встроенный поиск работает · найдено ${count} видео`
+          : 'Встроенный поиск работает, но по тестовому запросу ничего не найдено'
+      }
     } catch (err) {
       els.ytDot.classList.remove('on')
       els.ytDot.classList.add('err')
