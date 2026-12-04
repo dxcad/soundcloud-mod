@@ -61,11 +61,19 @@ const els = {
   lyricsScroll: $('#lyricsScroll'),
   lyricsLines: $('#lyricsLines'),
   lyricsLoading: $('#lyricsLoading'),
+  lyricsLoadingText: $('#lyricsLoadingText'),
   lyricsEmpty: $('#lyricsEmpty'),
   lyricsEmptyTitle: $('#lyricsEmptyTitle'),
   lyricsEmptyText: $('#lyricsEmptyText'),
   lyricsRetry: $('#lyricsRetry'),
   lyricsManualBtn: $('#lyricsManualBtn'),
+  lyricsAiBtn: $('#lyricsAiBtn'),
+  lyricsAiHeader: $('#lyricsAiHeader'),
+  lyricsOffset: $('#lyricsOffset'),
+  lyricsOffsetMinus: $('#lyricsOffsetMinus'),
+  lyricsOffsetPlus: $('#lyricsOffsetPlus'),
+  lyricsOffsetValue: $('#lyricsOffsetValue'),
+  lyricsOffsetReset: $('#lyricsOffsetReset'),
   lyricsEditBtn: $('#lyricsEditBtn'),
   lyricsEditor: $('#lyricsEditor'),
   lyricsEditorForm: $('#lyricsEditorForm'),
@@ -142,6 +150,12 @@ const els = {
   cfgAsset: $('#cfgAsset'),
   cfgClientId: $('#cfgClientId'),
   cfgYoutubeKey: $('#cfgYoutubeKey'),
+  cfgGroqKey: $('#cfgGroqKey'),
+  cfgHfKey: $('#cfgHfKey'),
+  groqHelp: $('#groqHelp'),
+  hfHelp: $('#hfHelp'),
+  lyricsAiDot: $('#lyricsAiDot'),
+  lyricsAiStatus: $('#lyricsAiStatus'),
 
   discordDot: $('#discordDot'),
   discordStatus: $('#discordStatus'),
@@ -232,12 +246,16 @@ const SETTINGS_DEFAULTS = {
   discordType: 'listening',
   discordShowProgress: true,
   discordShowButtons: true,
+  lyricsAutoTranscribe: false,
+  lyricsAiProvider: 'auto',
 }
 
 const APPEARANCE_KEY = 'sc_appearance_v1'
 const CUSTOM_BG_KEY = 'sc_bg_custom_v1'
-const LYRICS_CACHE_KEY = 'sc_lyrics_cache_v2'
+const LYRICS_CACHE_KEY = 'sc_lyrics_cache_v3'
 const LYRICS_MANUAL_KEY = 'sc_lyrics_manual_v1'
+const LYRICS_AI_KEY = 'sc_lyrics_ai_v1'
+const LYRICS_OFFSET_KEY = 'sc_lyrics_offset_v1'
 
 const DEFAULT_APPEARANCE = {
   background: 'default',
@@ -422,10 +440,19 @@ const state = {
     synced: false,
     source: '',
     error: '',
+    aiError: '',
     instrumental: false,
     manual: false,
+    ai: false,
     rawText: '',
+    offset: 0,
     active: -1,
+  },
+  lyricsAi: {
+    provider: 'auto',
+    groqConfigured: false,
+    hfConfigured: false,
+    configured: false,
   },
 }
 
@@ -437,6 +464,9 @@ let lyricsLineEls = []
 const lyricsCache = new Map()
 let lyricsLocalCache = null
 let manualLyricsStore = null
+let lyricsAiStore = null
+const lyricsAiBusy = new Set()
+const lyricsAutoAttempted = new Set()
 let appearance = null
 let customBackground = ''
 let appBgCurrent = ''
@@ -5006,11 +5036,18 @@ function getLyricsLocalCache() {
   return lyricsLocalCache
 }
 
-function readCachedLyrics(id) {
+function lyricsDurationMatches(data, durationMs) {
+  const wanted = Math.round((Number(durationMs) || 0) / 1000)
+  const actual = Number(data && data.duration) || 0
+  if (!wanted || !actual) return true
+  return Math.abs(wanted - actual) <= 5
+}
+
+function readCachedLyrics(id, durationMs) {
   if (!id) return null
   const entry = getLyricsLocalCache()[String(id)]
   if (!entry || (!entry.syncedLyrics && !entry.plainLyrics)) return null
-  return {
+  const data = {
     found: true,
     source: entry.source || 'LRCLIB',
     trackName: entry.trackName || '',
@@ -5020,6 +5057,7 @@ function readCachedLyrics(id) {
     syncedLyrics: String(entry.syncedLyrics || ''),
     plainLyrics: String(entry.plainLyrics || ''),
   }
+  return lyricsDurationMatches(data, durationMs) ? data : null
 }
 
 function persistCachedLyrics(id, data, track) {
@@ -5099,6 +5137,78 @@ function writeManualLyrics(id, text, track) {
 }
 
 
+function getAiLyricsStore() {
+  if (!lyricsAiStore) lyricsAiStore = readJsonStorage(LYRICS_AI_KEY, {})
+  return lyricsAiStore
+}
+
+function readAiLyrics(id) {
+  if (!id) return null
+  const entry = getAiLyricsStore()[String(id)]
+  if (!entry || (!entry.syncedLyrics && !entry.plainLyrics)) return null
+  return {
+    found: true,
+    source: entry.source || 'AI',
+    trackName: entry.trackName || '',
+    artistName: entry.artistName || '',
+    duration: Number(entry.duration) || 0,
+    instrumental: false,
+    syncedLyrics: String(entry.syncedLyrics || ''),
+    plainLyrics: String(entry.plainLyrics || ''),
+    ai: true,
+  }
+}
+
+function persistAiLyrics(id, data, track) {
+  if (!id || !data || (!data.syncedLyrics && !data.plainLyrics)) return
+
+  const store = getAiLyricsStore()
+  store[String(id)] = {
+    at: Date.now(),
+    trackName: data.trackName || (track && track.title) || '',
+    artistName: data.artistName || (track && track.user) || '',
+    duration: Number(data.duration) || 0,
+    source: data.source || 'AI',
+    syncedLyrics: String(data.syncedLyrics || ''),
+    plainLyrics: String(data.plainLyrics || ''),
+  }
+
+  let entries = Object.entries(store).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
+  entries = entries.slice(0, 40)
+  let payload = Object.fromEntries(entries)
+  let raw = JSON.stringify(payload)
+
+  while (raw.length > 1600000 && entries.length > 1) {
+    entries.pop()
+    payload = Object.fromEntries(entries)
+    raw = JSON.stringify(payload)
+  }
+
+  lyricsAiStore = payload
+  writeJsonStorage(LYRICS_AI_KEY, payload)
+}
+
+function readLyricsOffset(id) {
+  if (!id) return 0
+  const store = readJsonStorage(LYRICS_OFFSET_KEY, {})
+  const value = Number(store[String(id)]) || 0
+  return clamp(value, -30000, 30000)
+}
+
+function writeLyricsOffset(id, offset) {
+  if (!id) return
+  const store = readJsonStorage(LYRICS_OFFSET_KEY, {})
+  const key = String(id)
+  const value = clamp(Number(offset) || 0, -30000, 30000)
+  if (value === 0) delete store[key]
+  else store[key] = value
+
+  const entries = Object.entries(store)
+    .sort((a, b) => Math.abs(Number(b[1]) || 0) - Math.abs(Number(a[1]) || 0))
+    .slice(0, 200)
+  writeJsonStorage(LYRICS_OFFSET_KEY, Object.fromEntries(entries))
+}
+
 function rememberLyrics(id, data, track) {
   if (!id || !data || (!data.syncedLyrics && !data.plainLyrics)) return
   lyricsCache.set(id, data)
@@ -5126,9 +5236,12 @@ function prepareLyricsForTrack(track) {
     synced: false,
     source: '',
     error: '',
+    aiError: '',
     instrumental: false,
     manual: false,
+    ai: false,
     rawText: '',
+    offset: track ? readLyricsOffset(track.id) : 0,
     active: -1,
   }
   lyricsLineEls = []
@@ -5253,13 +5366,23 @@ function parsePlainLyrics(raw) {
   return lines
 }
 
-function parseLyricsData(data) {
+function parseLyricsData(data, offsetMs = 0) {
   if (!data) return { lines: [], synced: false }
+
+  const shift = Number(offsetMs) || 0
+  const applyOffset = (lines) =>
+    shift
+      ? lines.map((line) =>
+          typeof line.time === 'number'
+            ? { ...line, time: Math.max(0, line.time + shift) }
+            : line,
+        )
+      : lines
 
   const syncedRaw = String(data.syncedLyrics || '').trim()
   if (syncedRaw) {
     const lines = parseLrc(syncedRaw)
-    if (lines.length) return { lines, synced: true }
+    if (lines.length) return { lines: applyOffset(lines), synced: true }
   }
 
   const plainRaw = String(data.plainLyrics || '').trim()
@@ -5286,6 +5409,12 @@ function setLyricsSource() {
     return
   }
 
+  if (lyrics.ai) {
+    els.lyricsSource.textContent = lyrics.source || 'AI'
+    els.lyricsSource.hidden = false
+    return
+  }
+
   if (lyrics.synced) {
     els.lyricsSource.hidden = true
     return
@@ -5295,19 +5424,41 @@ function setLyricsSource() {
   els.lyricsSource.hidden = false
 }
 
+function formatLyricsOffset(ms) {
+  const value = Number(ms) || 0
+  if (!value) return '0,0с'
+  const sign = value > 0 ? '+' : '−'
+  return sign + (Math.abs(value) / 1000).toFixed(1).replace('.', ',') + 'с'
+}
+
+function updateLyricsOffsetUi() {
+  const lyrics = state.lyrics
+  const visible =
+    lyrics.status === 'ready' && lyrics.synced && lyrics.lines.length > 0
+  if (els.lyricsOffset) els.lyricsOffset.hidden = !visible
+  if (els.lyricsOffsetValue) {
+    els.lyricsOffsetValue.textContent = formatLyricsOffset(lyrics.offset)
+  }
+}
+
 function setLyricsEmptyState() {
   const lyrics = state.lyrics
   const isError = lyrics.status === 'error'
+  const aiError = String(lyrics.aiError || '').trim()
 
   els.lyricsEmptyTitle.textContent = isError
     ? 'Не удалось загрузить текст'
-    : 'Текст для этого трека пока не добавлен'
+    : aiError
+      ? 'ИИ не смог распознать текст'
+      : 'Текст не найден'
   els.lyricsEmptyText.textContent = isError
     ? lyrics.error || 'Проверь подключение к интернету и попробуй ещё раз.'
-    : lyrics.instrumental
-      ? 'Похоже, это инструментальный трек — вокала и текста здесь нет. Можно вставить свой текст вручную.'
-      : 'Можно вставить свой текст — он сохранится на этом компьютере.'
-  els.lyricsRetry.hidden = !isError
+    : aiError
+      ? `${aiError}. Можно попробовать ещё раз или вставить текст вручную.`
+      : lyrics.instrumental
+        ? 'Похоже, это инструментальный трек — вокала и текста здесь нет. Можно вставить свой текст вручную.'
+        : 'В LRCLIB нет подходящего текста для этого трека. Можно распознать его через ИИ или вставить вручную.'
+  els.lyricsRetry.hidden = false
   if (els.lyricsManualBtn) els.lyricsManualBtn.hidden = false
 }
 
@@ -5365,14 +5516,26 @@ function renderLyricsState() {
 
   const lyrics = state.lyrics
   const ready = lyrics.status === 'ready' && lyrics.lines.length > 0
-  const loading = lyrics.status === 'loading' || lyrics.status === 'idle'
+  const transcribing = lyrics.status === 'transcribing'
+  const loading = transcribing || lyrics.status === 'loading' || lyrics.status === 'idle'
   const empty = lyrics.status === 'empty' || lyrics.status === 'error'
 
   updateLyricsHeader(state.track)
   els.lyricsLoading.hidden = !loading
+  if (els.lyricsLoadingText) {
+    els.lyricsLoadingText.textContent = transcribing
+      ? 'Распознаю текст через ИИ… Это может занять до минуты.'
+      : 'Ищу текст…'
+  }
   els.lyricsEmpty.hidden = !empty
   els.lyricsScroll.hidden = !ready
   if (els.lyricsEditBtn) els.lyricsEditBtn.hidden = !ready
+  if (els.lyricsAiBtn) els.lyricsAiBtn.disabled = transcribing
+  if (els.lyricsAiHeader) {
+    els.lyricsAiHeader.disabled = transcribing
+    els.lyricsAiHeader.classList.toggle('busy', transcribing)
+  }
+  updateLyricsOffsetUi()
 
   if (ready) {
     renderLyricsLines()
@@ -5388,6 +5551,125 @@ function renderLyricsState() {
 
   if (empty) setLyricsEmptyState()
   setLyricsSource()
+}
+
+function applyLyricsData(track, data, options = {}) {
+  const token = options.token == null ? lyricsToken : options.token
+  if (token !== lyricsToken) return false
+  if (!state.track || String(state.track.id) !== String(track.id)) return false
+
+  const parsed = parseLyricsData(data, state.lyrics.offset || 0)
+  state.lyrics.manual = Boolean(options.manual)
+  state.lyrics.ai = Boolean(
+    options.ai ||
+      (data && data.ai) ||
+      /^AI\b/i.test(String((data && data.source) || '')),
+  )
+  state.lyrics.rawText = String(
+    (data && (data.syncedLyrics || data.plainLyrics)) || '',
+  ).trim()
+  state.lyrics.aiError = ''
+
+  if (parsed.lines.length) {
+    state.lyrics.status = 'ready'
+    state.lyrics.lines = parsed.lines
+    state.lyrics.synced = parsed.synced
+    state.lyrics.source = (data && data.source) || 'LRCLIB'
+    state.lyrics.instrumental = Boolean(data && data.instrumental)
+  } else {
+    state.lyrics.status = 'empty'
+    state.lyrics.lines = []
+    state.lyrics.synced = false
+    state.lyrics.instrumental = Boolean(data && data.instrumental)
+  }
+
+  if (state.lyricsOpen) renderLyricsState()
+  return true
+}
+
+async function transcribeLyrics(track = state.track, options = {}) {
+  if (!track) return false
+  if (isYouTubeTrack(track)) {
+    if (!options.auto) {
+      showToast('ИИ-распознавание доступно только для треков SoundCloud')
+    }
+    return false
+  }
+  const id = String(track.id)
+  if (lyricsAiBusy.has(id)) return false
+
+  if (!state.lyricsAi.configured) {
+    if (!options.auto) {
+      showToast('Добавь бесплатный ключ Groq или Hugging Face в настройках текстов')
+      openSettings('lyrics')
+    }
+    return false
+  }
+
+  lyricsAiBusy.add(id)
+  const token = options.token || ++lyricsToken
+  state.lyrics = {
+    trackId: id,
+    status: 'transcribing',
+    lines: [],
+    synced: false,
+    source: '',
+    error: '',
+    aiError: '',
+    instrumental: false,
+    manual: false,
+    ai: true,
+    rawText: '',
+    offset: readLyricsOffset(id),
+    active: -1,
+  }
+  lyricsLineEls = []
+  els.lyricsScroll.scrollTop = 0
+  if (state.lyricsOpen) renderLyricsState()
+
+  try {
+    const result = await api.lyricsTranscribe({
+      trackId: track.id,
+      title: track.title,
+      artist: track.user,
+      durationMs: track.duration || state.duration || 0,
+    })
+    if (token !== lyricsToken) return false
+    if (!result || !result.ok) {
+      throw new Error((result && result.error) || 'Не удалось распознать текст')
+    }
+
+    const data = {
+      found: true,
+      source: result.source || 'AI',
+      trackName: track.title,
+      artistName: track.user,
+      duration: Number(result.duration) || 0,
+      instrumental: false,
+      syncedLyrics: String(result.syncedLyrics || ''),
+      plainLyrics: String(result.plainLyrics || ''),
+      ai: true,
+    }
+    persistAiLyrics(id, data, track)
+    rememberLyrics(id, data, track)
+    applyLyricsData(track, data, { ai: true, token })
+    showToast('Текст распознан и сохранён')
+    return true
+  } catch (err) {
+    if (token !== lyricsToken) return false
+    const message = errorText(err, 'Не удалось распознать текст')
+    state.lyrics.status = 'empty'
+    state.lyrics.error = ''
+    state.lyrics.aiError = message
+    state.lyrics.lines = []
+    state.lyrics.synced = false
+    state.lyrics.ai = true
+    if (state.lyricsOpen) renderLyricsState()
+    if (!options.auto) showToast(message)
+    return false
+  } finally {
+    lyricsAiBusy.delete(id)
+  }
 }
 
 async function loadLyrics(track, options = {}) {
@@ -5412,9 +5694,12 @@ async function loadLyrics(track, options = {}) {
     synced: false,
     source: '',
     error: '',
+    aiError: '',
     instrumental: false,
     manual: false,
+    ai: false,
     rawText: '',
+    offset: readLyricsOffset(id),
     active: -1,
   }
   lyricsLineEls = []
@@ -5425,6 +5710,7 @@ async function loadLyrics(track, options = {}) {
     const manual = readManualLyrics(id)
     let data = null
     let isManual = false
+    let isAi = false
 
     if (manual) {
       isManual = true
@@ -5436,7 +5722,16 @@ async function loadLyrics(track, options = {}) {
         manual: true,
       }
     } else {
-      data = lyricsCache.get(id) || readCachedLyrics(id)
+      // Распознанный ИИ текст лежит отдельно и открывается мгновенно.
+      if (!options.force) {
+        data = readAiLyrics(id)
+        isAi = Boolean(data)
+      }
+      if (!data) {
+        const durationMs = track.duration || state.duration || 0
+        data = lyricsCache.get(id) || readCachedLyrics(id, durationMs)
+        if (data && !lyricsDurationMatches(data, durationMs)) data = null
+      }
       if (!data) {
         data = await api.lyricsGet({
           title: track.title,
@@ -5450,26 +5745,22 @@ async function loadLyrics(track, options = {}) {
     if (token !== lyricsToken) return
     if (!state.track || String(state.track.id) !== id) return
 
-    const parsed = parseLyricsData(data)
-    state.lyrics.manual = isManual
-    state.lyrics.rawText = String(
-      (data && (data.syncedLyrics || data.plainLyrics)) || '',
-    ).trim()
+    applyLyricsData(track, data, { manual: isManual, ai: isAi, token })
 
-    if (parsed.lines.length) {
-      state.lyrics.status = 'ready'
-      state.lyrics.lines = parsed.lines
-      state.lyrics.synced = parsed.synced
-      state.lyrics.source = (data && data.source) || 'LRCLIB'
-      state.lyrics.instrumental = Boolean(data && data.instrumental)
-    } else {
-      state.lyrics.status = 'empty'
-      state.lyrics.lines = []
-      state.lyrics.synced = false
-      state.lyrics.instrumental = Boolean(data && data.instrumental)
+    // Если LRCLIB ничего не нашёл, а авто-распознавание включено — пробуем
+    // Whisper. Повторно в рамках сессии не запускаем, чтобы не тратить лимит.
+    if (
+      state.lyrics.status === 'empty' &&
+      !isManual &&
+      !isAi &&
+      !isYouTubeTrack(track) &&
+      state.settings.lyricsAutoTranscribe &&
+      state.lyricsAi.configured &&
+      !lyricsAutoAttempted.has(id)
+    ) {
+      lyricsAutoAttempted.add(id)
+      await transcribeLyrics(track, { auto: true, token })
     }
-
-    if (state.lyricsOpen) renderLyricsState()
   } catch (err) {
     if (token !== lyricsToken) return
     state.lyrics.status = 'error'
@@ -5537,6 +5828,34 @@ function setActiveLyricsLine(index, smooth = true, force = false) {
 function syncLyricsTime(ms, force = false, smooth = true) {
   if (!state.lyricsOpen || state.lyrics.status !== 'ready' || !state.lyrics.synced) return
   setActiveLyricsLine(findActiveLyricsIndex(ms), smooth, force)
+}
+
+function adjustLyricsOffset(deltaMs) {
+  const lyrics = state.lyrics
+  if (!lyrics.synced || !lyrics.rawText) return
+
+  const next = clamp((Number(lyrics.offset) || 0) + deltaMs, -30000, 30000)
+  if (next === lyrics.offset) return
+
+  lyrics.offset = next
+  writeLyricsOffset(lyrics.trackId, next)
+  const parsed = parseLyricsData({ syncedLyrics: lyrics.rawText }, next)
+  lyrics.lines = parsed.lines
+  lyrics.active = -1
+  renderLyricsState()
+  syncLyricsTime(trackPositionMs(), true, false)
+}
+
+function resetLyricsOffset() {
+  const lyrics = state.lyrics
+  if (!lyrics.synced || !lyrics.rawText || !lyrics.offset) return
+  lyrics.offset = 0
+  writeLyricsOffset(lyrics.trackId, 0)
+  const parsed = parseLyricsData({ syncedLyrics: lyrics.rawText }, 0)
+  lyrics.lines = parsed.lines
+  lyrics.active = -1
+  renderLyricsState()
+  syncLyricsTime(trackPositionMs(), true, false)
 }
 
 function openLyrics() {
@@ -5657,6 +5976,31 @@ function wireLyrics() {
   els.lyricsManualBtn.addEventListener('click', openLyricsEditor)
   els.lyricsEditBtn.addEventListener('click', openLyricsEditor)
 
+  if (els.lyricsAiBtn) {
+    els.lyricsAiBtn.addEventListener('click', () => transcribeLyrics(state.track))
+  }
+  if (els.lyricsAiHeader) {
+    els.lyricsAiHeader.addEventListener('click', () => transcribeLyrics(state.track))
+  }
+  if (els.lyricsOffsetMinus) {
+    els.lyricsOffsetMinus.addEventListener('click', () => adjustLyricsOffset(-500))
+  }
+  if (els.lyricsOffsetPlus) {
+    els.lyricsOffsetPlus.addEventListener('click', () => adjustLyricsOffset(500))
+  }
+  if (els.lyricsOffsetReset) {
+    els.lyricsOffsetReset.addEventListener('click', resetLyricsOffset)
+  }
+  if (api.onLyricsAiProgress) {
+    api.onLyricsAiProgress((payload) => {
+      if (!payload || String(payload.trackId) !== state.lyrics.trackId) return
+      if (state.lyrics.status !== 'transcribing') return
+      if (els.lyricsLoadingText && payload.message) {
+        els.lyricsLoadingText.textContent = payload.message
+      }
+    })
+  }
+
   els.lyricsEditorForm.addEventListener('submit', (event) => {
     event.preventDefault()
     saveLyricsEditor()
@@ -5700,6 +6044,8 @@ function syncRpc() {
   }
   api
     .rpcUpdate({
+      id: state.track.id,
+      videoId: state.track.videoId || '',
       title: state.track.title,
       artist: state.track.user,
       artwork: state.track.artwork,
@@ -6003,6 +6349,18 @@ function applySettingsToUi() {
   applyAppearance()
 }
 
+function updateLyricsAiStatus() {
+  if (!els.lyricsAiStatus) return
+  const ai = state.lyricsAi
+  const names = []
+  if (ai.groqConfigured) names.push('Groq')
+  if (ai.hfConfigured) names.push('Hugging Face')
+  els.lyricsAiStatus.textContent = names.length
+    ? `Ключ сохранён: ${names.join(' + ')}. ИИ-распознавание готово.`
+    : 'Ключ не добавлен — кнопка ИИ предложит открыть настройки.'
+  if (els.lyricsAiDot) els.lyricsAiDot.classList.toggle('on', names.length > 0)
+}
+
 function applyPayload(payload) {
   if (!payload) return
 
@@ -6042,6 +6400,21 @@ function applyPayload(payload) {
       : payload.youtube.configured
         ? 'Ключ сохранён — используется официальный YouTube Data API v3'
         : 'Работает встроенный поиск без ключа (можно указать свой API-ключ для повышенной стабильности)'
+  }
+  if (payload.lyrics) {
+    state.lyricsAi = {
+      provider: payload.lyrics.provider || 'auto',
+      groqConfigured: Boolean(payload.lyrics.groqConfigured),
+      hfConfigured: Boolean(payload.lyrics.hfConfigured),
+      configured: Boolean(payload.lyrics.groqConfigured || payload.lyrics.hfConfigured),
+    }
+    if (els.cfgGroqKey && document.activeElement !== els.cfgGroqKey) {
+      els.cfgGroqKey.value = payload.lyrics.groqKey || ''
+    }
+    if (els.cfgHfKey && document.activeElement !== els.cfgHfKey) {
+      els.cfgHfKey.value = payload.lyrics.hfKey || ''
+    }
+    updateLyricsAiStatus()
   }
   if (payload.versions) {
     els.verApp.textContent = payload.versions.app || '—'
@@ -6088,6 +6461,10 @@ async function saveTextFields() {
       discord: { appId: els.cfgAppId.value.trim(), asset: els.cfgAsset.value.trim() },
       soundcloud: { clientId: els.cfgClientId.value.trim() },
       youtube: { apiKey: els.cfgYoutubeKey.value.trim() },
+      lyrics: {
+        groqKey: els.cfgGroqKey ? els.cfgGroqKey.value.trim() : '',
+        hfKey: els.cfgHfKey ? els.cfgHfKey.value.trim() : '',
+      },
     })
     applyPayload(payload)
     refreshDiscordStatus()
@@ -6324,7 +6701,16 @@ function wireSettings() {
     }
   })
 
-  ;[els.cfgAppId, els.cfgAsset, els.cfgClientId, els.cfgYoutubeKey].forEach((input) => {
+  ;[
+    els.cfgAppId,
+    els.cfgAsset,
+    els.cfgClientId,
+    els.cfgYoutubeKey,
+    els.cfgGroqKey,
+    els.cfgHfKey,
+  ]
+    .filter(Boolean)
+    .forEach((input) => {
     input.addEventListener('input', scheduleSaveText)
     input.addEventListener('change', saveTextFields)
     input.addEventListener('keydown', (event) => {
@@ -6421,6 +6807,16 @@ function wireSettings() {
     }
   })
 
+  if (els.groqHelp) {
+    els.groqHelp.addEventListener('click', () => {
+      api.openExternal('https://console.groq.com/keys').catch(() => {})
+    })
+  }
+  if (els.hfHelp) {
+    els.hfHelp.addEventListener('click', () => {
+      api.openExternal('https://huggingface.co/settings/tokens').catch(() => {})
+    })
+  }
   els.ytHelp.addEventListener('click', () => {
     api
       .openExternal('https://console.cloud.google.com/apis/library/youtube.googleapis.com')

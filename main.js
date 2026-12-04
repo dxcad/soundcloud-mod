@@ -50,6 +50,9 @@ const DEFAULT_DISCORD_CLIENT_ID = '1577410017030701116'
 const MOD_GITHUB_URL = 'https://github.com/dxcad/soundcloud-mod'
 const MOD_ICON_URL =
   'https://raw.githubusercontent.com/dxcad/soundcloud-mod/main/assets/icon.png'
+// Ассет из Discord Developer Portal. Нужен как запасной вариант: Discord
+// скрывает изображение целиком, если внешняя ссылка пустая или не https.
+const DEFAULT_DISCORD_ASSET = 'soundcloud_logo'
 
 // Проверка обновлений через GitHub Releases.
 // В релизной сборке проверяем автоматически при запуске, в dev — только
@@ -136,6 +139,8 @@ const SETTINGS_DEFAULTS = {
   discordType: 'listening',
   discordShowProgress: true,
   discordShowButtons: true,
+  lyricsAutoTranscribe: false,
+  lyricsAiProvider: 'auto',
 }
 
 const DEFAULTS = {
@@ -143,6 +148,8 @@ const DEFAULTS = {
   largeImageKey: process.env.SC_DISCORD_LARGE_IMAGE_KEY || '',
   clientId: process.env.SC_CLIENT_ID || '',
   youtubeApiKey: process.env.SC_YOUTUBE_API_KEY || '',
+  groqApiKey: process.env.SC_GROQ_API_KEY || '',
+  hfApiKey: process.env.SC_HF_API_KEY || '',
   account: null,
   settings: {},
   window: null,
@@ -228,6 +235,7 @@ function sanitizeSettings(patch = {}) {
     'discordEnabled',
     'discordShowProgress',
     'discordShowButtons',
+    'lyricsAutoTranscribe',
   ]
   for (const key of booleans) {
     if (typeof patch[key] === 'boolean') next[key] = patch[key]
@@ -240,6 +248,13 @@ function sanitizeSettings(patch = {}) {
   if (patch.quality === 'high' || patch.quality === 'low') next.quality = patch.quality
   if (patch.discordType === 'listening' || patch.discordType === 'playing') {
     next.discordType = patch.discordType
+  }
+  if (
+    patch.lyricsAiProvider === 'auto' ||
+    patch.lyricsAiProvider === 'groq' ||
+    patch.lyricsAiProvider === 'huggingface'
+  ) {
+    next.lyricsAiProvider = patch.lyricsAiProvider
   }
 
   if (typeof patch.accent === 'string') {
@@ -1127,76 +1142,173 @@ function lyricsArtistVariants(artist, splitArtist, splitAltArtist) {
   return variants.slice(0, 8)
 }
 
-function tokenOverlap(left, right) {
-  const a = new Set(String(left || '').split(' ').filter((item) => item.length > 1))
-  const b = new Set(String(right || '').split(' ').filter((item) => item.length > 1))
-  if (!a.size || !b.size) return 0
+function lyricsBigrams(value) {
+  const compact = lyricsKey(value).replace(/ /g, '')
+  const grams = new Map()
+  if (compact.length < 2) return grams
+  for (let i = 0; i < compact.length - 1; i++) {
+    const gram = compact.slice(i, i + 2)
+    grams.set(gram, (grams.get(gram) || 0) + 1)
+  }
+  return grams
+}
+
+// Коэффициент схожести 0..1: точное совпадение, вхождение, совпадение слов
+// и символьных биграмм. Нужен, чтобы «Love» не считалось совпадением с
+// «Love Story», но «Red Lipstick + 2 Lines» находило оригинал.
+function lyricsSimilarity(left, right) {
+  const a = lyricsKey(left)
+  const b = lyricsKey(right)
+  if (!a || !b) return 0
+  if (a === b) return 1
+
+  const aTokens = a.split(' ').filter((token) => token.length > 1)
+  const bTokens = b.split(' ').filter((token) => token.length > 1)
+  const bSet = new Set(bTokens)
   let common = 0
-  for (const token of a) if (b.has(token)) common += 1
-  return common / Math.max(1, Math.min(a.size, b.size))
+  for (const token of aTokens) if (bSet.has(token)) common += 1
+
+  const diceTokens =
+    aTokens.length && bTokens.length
+      ? (2 * common) / (aTokens.length + bTokens.length)
+      : 0
+
+  const ga = lyricsBigrams(a)
+  const gb = lyricsBigrams(b)
+  let totalA = 0
+  let totalB = 0
+  let commonGrams = 0
+  for (const count of ga.values()) totalA += count
+  for (const count of gb.values()) totalB += count
+  for (const [gram, count] of ga) commonGrams += Math.min(count, gb.get(gram) || 0)
+  const diceGrams = totalA && totalB ? (2 * commonGrams) / (totalA + totalB) : 0
+
+  let score = Math.max(diceTokens * 0.9, diceGrams)
+
+  // Вхождение даёт бонус только для содержательных названий из 2+ слов.
+  if ((a.includes(b) || b.includes(a)) && Math.min(aTokens.length, bTokens.length) >= 2) {
+    const shorter = Math.min(a.length, b.length)
+    if (shorter >= 6) {
+      score = Math.max(score, 0.78 + 0.15 * (shorter / Math.max(a.length, b.length)))
+    }
+  }
+
+  return Math.min(1, score)
+}
+
+function cleanLyricsArtist(value) {
+  return normalizeLyricsText(value)
+    .replace(/\s*-\s*topic\s*$/i, ' ')
+    .replace(/\s*\bvevo\b\s*$/i, ' ')
+    .replace(/\s*\bofficial\b\s*$/i, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+// Последний таймкод в syncedLyrics. Нужен, чтобы отсеять записи, где
+// метаданные совпали, а сам текст взят от полной версии/другого трека.
+function lastLyricsTimestamp(raw) {
+  let last = 0
+  const re = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g
+  let match
+  while ((match = re.exec(String(raw || '')))) {
+    const minutes = Number(match[1]) || 0
+    const seconds = Number(match[2]) || 0
+    if (seconds > 59) continue
+    last = Math.max(last, minutes * 60 + seconds)
+  }
+  return last
 }
 
 function scoreLyricsRecord(item, titleVariants, artistVariants, duration) {
   if (!item || typeof item !== 'object') return null
 
-  const itemTitle = lyricsKey(item.trackName || item.name)
+  const itemTitle = normalizeLyricsText(item.trackName || item.name)
   if (!itemTitle) return null
 
-  const titleKeys = titleVariants.map(lyricsKey).filter(Boolean)
-  const artistKeys = artistVariants.map(lyricsKey).filter(Boolean)
-
   let titleScore = 0
-  for (const key of titleKeys) {
-    if (itemTitle === key) {
-      titleScore = Math.max(titleScore, 70)
-    } else if (itemTitle.startsWith(key + ' ') || itemTitle.endsWith(' ' + key)) {
-      titleScore = Math.max(titleScore, 55)
-    } else if (itemTitle.includes(key) || key.includes(itemTitle)) {
-      titleScore = Math.max(titleScore, 40)
-    } else {
-      const overlap = tokenOverlap(itemTitle, key)
-      if (overlap >= 0.9) titleScore = Math.max(titleScore, 48)
-      else if (overlap >= 0.7) titleScore = Math.max(titleScore, 34)
-      else if (overlap >= 0.55) titleScore = Math.max(titleScore, 22)
+  let titleTokens = 0
+  for (const variant of titleVariants) {
+    const score = lyricsSimilarity(itemTitle, variant)
+    if (score > titleScore) {
+      titleScore = score
+      titleTokens = Math.min(
+        lyricsKey(itemTitle).split(' ').filter((token) => token.length > 1).length,
+        lyricsKey(variant).split(' ').filter((token) => token.length > 1).length,
+      )
     }
   }
 
   let artistScore = 0
-  for (const key of artistKeys) {
-    const itemArtist = lyricsKey(item.artistName)
-    if (!itemArtist) continue
-    if (itemArtist === key) artistScore = Math.max(artistScore, 32)
-    else if (itemArtist.includes(key) || key.includes(itemArtist)) artistScore = Math.max(artistScore, 22)
-    else {
-      const wanted = key.split(' ')[0]
-      const got = itemArtist.split(' ')[0]
-      if (wanted && got && (wanted === got || wanted.includes(got) || got.includes(wanted))) {
-        artistScore = Math.max(artistScore, 10)
-      }
+  if (artistVariants.length) {
+    const itemArtist = cleanLyricsArtist(item.artistName)
+    for (const variant of artistVariants) {
+      artistScore = Math.max(
+        artistScore,
+        lyricsSimilarity(itemArtist, cleanLyricsArtist(variant)),
+      )
     }
+  } else {
+    // Исполнитель неизвестен — не наказываем за это, но название всё равно
+    // должно быть точным.
+    artistScore = 1
   }
 
-  let durationScore = 0
   const wantedDuration = Number(duration) || 0
   const actualDuration = Number(item.duration) || 0
-  if (wantedDuration && actualDuration) {
-    const diff = Math.abs(wantedDuration - actualDuration)
-    // Не подставляем текст другой версии/ремикса с сильно другой длительностью.
-    if (diff > Math.max(90, wantedDuration * 0.32)) return null
-    if (diff <= 2) durationScore = 26
-    else if (diff <= 6) durationScore = 18
-    else if (diff <= 15) durationScore = 10
-    else if (diff <= 35) durationScore = 4
+  const durationDiff =
+    wantedDuration && actualDuration ? Math.abs(wantedDuration - actualDuration) : 0
+
+  // Жёсткое правило: расхождение больше ±5 секунд — это другая версия
+  // (slowed/sped up/ремикс) либо другая песня. Тайминги гарантированно
+  // разъедутся, поэтому такой вариант не берём.
+  if (wantedDuration && actualDuration && durationDiff > 5) return null
+
+  // В LRCLIB встречаются записи с верной длительностью, но текстом от
+  // полной версии. Если последняя строка выходит далеко за пределы трека,
+  // караоке всё равно не сойдётся.
+  if (wantedDuration && item.syncedLyrics) {
+    if (lastLyricsTimestamp(item.syncedLyrics) > wantedDuration + 15) return null
   }
 
-  let score = titleScore + artistScore + durationScore
+  // Название должно реально совпадать. Небольшая поблажка возможна только
+  // при почти идеальном исполнителе и длительности.
+  if (titleScore < 0.62) {
+    const closeEnough =
+      titleScore >= 0.52 &&
+      titleTokens >= 2 &&
+      artistScore >= 0.8 &&
+      wantedDuration &&
+      actualDuration &&
+      durationDiff <= 2
+    if (!closeEnough) return null
+  }
+
+  // Если исполнитель известен, он обязан совпасть. Чужой текст лучше не
+  // показывать вовсе.
+  if (artistVariants.length && artistScore < 0.45) return null
+
+  let durationScore = 0
+  if (wantedDuration && actualDuration) {
+    if (durationDiff <= 1) durationScore = 18
+    else if (durationDiff <= 3) durationScore = 12
+    else durationScore = 6
+  }
+
+  let score = titleScore * 70 + artistScore * 24 + durationScore
   if (item.syncedLyrics) score += 8
   if (item.instrumental) score -= 90
 
-  return { score, artistScore, titleScore, durationScore }
+  return {
+    score,
+    artistScore: Math.round(artistScore * 100),
+    titleScore: Math.round(titleScore * 100),
+    durationScore,
+    durationDiff,
+  }
 }
 
-async function lrclibFetch(pathname, params = {}) {
+async function lrclibFetch(pathname, params = {}, deadline = 0) {
   const url = new URL(LRCLIB_API + pathname)
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === '') continue
@@ -1210,12 +1322,21 @@ async function lrclibFetch(pathname, params = {}) {
 
   // Первый запрос через Chromium-стек иногда «просыпается» больше десяти секунд.
   // Node-fetch отвечает сразу; при ошибке прокси/сети остаётся запасной путь.
+  // Если задан общий дедлайн поиска, не выходим за его рамки.
+  const budget = deadline ? Math.max(1200, deadline - Date.now()) : 7000
   let res
   try {
-    res = await fetch(url, { headers, signal: AbortSignal.timeout(7000) })
+    res = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(Math.min(7000, budget)),
+    })
   } catch (err) {
     if (err && err.status) throw err
-    return httpRequest(url.toString(), { headers, timeout: 12000 })
+    if (deadline && Date.now() >= deadline) throw err
+    const fallbackBudget = deadline
+      ? Math.max(1500, Math.min(12000, deadline - Date.now()))
+      : 12000
+    return httpRequest(url.toString(), { headers, timeout: fallbackBudget })
   }
 
   if (!res.ok) {
@@ -1311,6 +1432,13 @@ async function findLyrics(title, artist, duration) {
 
   let networkError = null
   let instrumental = false
+  let sawResponse = false
+
+  // Общий бюджет поиска. LRCLIB иногда отвечает очень медленно, а
+  // пользователь не должен ждать минутами: лучше быстро показать «не найден»
+  // и дать шанс ИИ-распознаванию.
+  const deadline = Date.now() + 20000
+  const outOfTime = () => Date.now() >= deadline
 
   const primaryPairs = []
   const versionPairs = []
@@ -1337,6 +1465,7 @@ async function findLyrics(title, artist, duration) {
 
   const tryExact = async (pairs) => {
     for (const pair of pairs.slice(0, 6)) {
+      if (outOfTime()) return null
       const attempts = []
       if (duration) {
         attempts.push({
@@ -1348,17 +1477,20 @@ async function findLyrics(title, artist, duration) {
       attempts.push({ track_name: pair.trackName, artist_name: pair.artistName })
 
       for (const params of attempts) {
+        if (outOfTime()) return null
         try {
-          const data = await lrclibFetch('/get', params)
+          const data = await lrclibFetch('/get', params, deadline)
+          sawResponse = true
           if (!data || typeof data !== 'object') continue
-          if (data.instrumental) instrumental = true
           if (!data.syncedLyrics && !data.plainLyrics) continue
 
           const scored = scoreLyricsRecord(data, titleVariants, artistVariants, duration)
-          if (!scored || scored.titleScore < 30) continue
+          if (!scored) continue
+          if (data.instrumental) instrumental = true
           return data
         } catch (err) {
-          if (err.status !== 404) networkError = err
+          if (err.status === 404) sawResponse = true
+          else networkError = err
         }
       }
     }
@@ -1376,43 +1508,34 @@ async function findLyrics(title, artist, duration) {
   let bestDiff = Infinity
   const consider = (item) => {
     if (!item || typeof item !== 'object') return
+    if (!item.syncedLyrics && !item.plainLyrics) return
+
+    const scored = scoreLyricsRecord(item, titleVariants, artistVariants, duration)
+    if (!scored || scored.score < 55) return
+
     if (item.instrumental) {
       instrumental = true
       return
     }
-    if (!item.syncedLyrics && !item.plainLyrics) return
-
-    const scored = scoreLyricsRecord(item, titleVariants, artistVariants, duration)
-    if (!scored || scored.titleScore < 22 || scored.score < 55) return
-
-    const wanted = Number(duration) || 0
-    const actual = Number(item.duration) || 0
-    const diff = wanted && actual ? Math.abs(wanted - actual) : 999
-
-    // Если исполнитель вообще не совпал, берём только очень точное название
-    // и, когда длина известна, почти совпадающую длительность.
-    if (artistVariants.length && scored.artistScore === 0) {
-      if (scored.titleScore < 70) return
-      if (wanted && actual && diff > 6) return
-    }
 
     // Синхронизированный текст важнее: он даёт караоке-подсветку.
-    const weight = scored.score + (item.syncedLyrics ? 18 : 0)
+    const weight = scored.score + (item.syncedLyrics ? 10 : 0)
 
     if (
       !best ||
       weight > bestWeight ||
-      (weight === bestWeight && diff < bestDiff)
+      (weight === bestWeight && scored.durationDiff < bestDiff)
     ) {
       best = item
       bestWeight = weight
-      bestDiff = diff
+      bestDiff = scored.durationDiff
     }
   }
 
   const searched = new Set()
   const search = async (queries) => {
     for (const query of queries) {
+      if (outOfTime()) break
       const queryKey = lyricsKey(query)
       if (!queryKey || searched.has(queryKey)) continue
       searched.add(queryKey)
@@ -1421,9 +1544,11 @@ async function findLyrics(title, artist, duration) {
       try {
         // /api/search?q=... ищет и по названию, и по исполнителю; часто находит
         // трек даже когда SoundCloud-название забито рекламными приставками.
-        list = await lrclibFetch('/search', { q: query })
+        list = await lrclibFetch('/search', { q: query }, deadline)
+        sawResponse = true
       } catch (err) {
-        if (err.status !== 404) networkError = err
+        if (err.status === 404) sawResponse = true
+        else networkError = err
         continue
       }
       if (!Array.isArray(list)) continue
@@ -1434,15 +1559,21 @@ async function findLyrics(title, artist, duration) {
   await search(buildLyricsQueries(titleVariants, artistVariants, ''))
   if (best) return mapLyricsRecord(best)
 
-  if (primaryPairs[0]) {
+  if (primaryPairs[0] && !outOfTime()) {
     try {
-      const list = await lrclibFetch('/search', {
-        track_name: primaryPairs[0].trackName,
-        artist_name: primaryPairs[0].artistName,
-      })
+      const list = await lrclibFetch(
+        '/search',
+        {
+          track_name: primaryPairs[0].trackName,
+          artist_name: primaryPairs[0].artistName,
+        },
+        deadline,
+      )
+      sawResponse = true
       if (Array.isArray(list)) for (const item of list) consider(item)
     } catch (err) {
-      if (err.status !== 404) networkError = err
+      if (err.status === 404) sawResponse = true
+      else networkError = err
     }
   }
 
@@ -1460,9 +1591,392 @@ async function findLyrics(title, artist, duration) {
   if (versionQueries.length) await search(versionQueries)
 
   if (best) return mapLyricsRecord(best)
-  if (networkError) throw networkError
+  // Если хотя бы часть запросов дошла до LRCLIB, считаем, что текста нет.
+  // Ошибку показываем только когда сеть не ответила вообще.
+  if (networkError && !sawResponse) throw networkError
   return { found: false, instrumental }
 }
+
+/* ------------------------------------------------------- AI-транскрипция */
+
+const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
+const GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo'
+const HF_WHISPER_MODEL = 'openai/whisper-large-v3-turbo'
+const HF_TRANSCRIBE_URLS = [
+  `https://router.huggingface.co/hf-inference/models/${HF_WHISPER_MODEL}?return_timestamps=true`,
+  `https://api-inference.huggingface.co/models/${HF_WHISPER_MODEL}?return_timestamps=true`,
+]
+const AI_AUDIO_LIMIT = 24 * 1024 * 1024
+
+function aiProgress(trackId, stage, message) {
+  if (!win || win.isDestroyed()) return
+  win.webContents.send('lyrics:ai-progress', { trackId, stage, message })
+}
+
+async function fetchAiText(url, timeout = 30000) {
+  const res = await fetch(url, {
+    headers: { Accept: '*/*', 'User-Agent': UA },
+    signal: AbortSignal.timeout(timeout),
+  })
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}`)
+    err.status = res.status
+    throw err
+  }
+  return res.text()
+}
+
+async function fetchAiBuffer(url, timeout = 45000) {
+  const res = await fetch(url, {
+    headers: { Accept: '*/*', 'User-Agent': UA },
+    signal: AbortSignal.timeout(timeout),
+  })
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}`)
+    err.status = res.status
+    throw err
+  }
+  const length = Number(res.headers.get('content-length')) || 0
+  if (length > AI_AUDIO_LIMIT) {
+    throw new Error('Аудио трека больше 24 МБ — бесплатный тариф не примет файл')
+  }
+  const buffer = Buffer.from(await res.arrayBuffer())
+  if (buffer.length > AI_AUDIO_LIMIT) {
+    throw new Error('Аудио трека больше 24 МБ — бесплатный тариф не примет файл')
+  }
+  return {
+    buffer,
+    type: String(res.headers.get('content-type') || ''),
+  }
+}
+
+async function downloadAiHls(playlistUrl, trackId, depth = 0) {
+  if (depth > 2) throw new Error('Не удалось разобрать HLS-плейлист')
+  const playlist = await fetchAiText(playlistUrl)
+  const lines = playlist.split(/\r?\n/)
+
+  // Master-плейлист: выбираем первый вариант качества.
+  if (playlist.includes('#EXT-X-STREAM-INF')) {
+    const variant = lines.find((line) => line.trim() && !line.trim().startsWith('#'))
+    if (!variant) throw new Error('В HLS-плейлисте нет дорожек')
+    return downloadAiHls(
+      new URL(variant.trim(), playlistUrl).toString(),
+      trackId,
+      depth + 1,
+    )
+  }
+
+  // Зашифрованные сегменты нельзя отправить в Whisper как есть.
+  for (const line of lines) {
+    const row = line.trim()
+    if (row.startsWith('#EXT-X-KEY:') && !/METHOD=NONE/i.test(row)) {
+      throw new Error('HLS-поток зашифрован')
+    }
+  }
+
+  let initUrl = ''
+  const segmentUrls = []
+  for (const line of lines) {
+    const row = line.trim()
+    if (!row) continue
+    if (row.startsWith('#EXT-X-MAP:')) {
+      const match = row.match(/URI="([^"]+)"/)
+      if (match) initUrl = new URL(match[1], playlistUrl).toString()
+    } else if (!row.startsWith('#')) {
+      segmentUrls.push(new URL(row, playlistUrl).toString())
+    }
+  }
+  if (!segmentUrls.length) throw new Error('В HLS-плейлисте нет сегментов')
+
+  const parts = []
+  let total = 0
+  const push = (buffer) => {
+    total += buffer.length
+    if (total > AI_AUDIO_LIMIT) {
+      throw new Error('Аудио трека больше 24 МБ — бесплатный тариф не примет файл')
+    }
+    parts.push(buffer)
+  }
+
+  if (initUrl) {
+    aiProgress(trackId, 'download', 'Скачиваю начало аудиопотока…')
+    push((await fetchAiBuffer(initUrl)).buffer)
+  }
+
+  const buffers = new Array(segmentUrls.length)
+  let next = 0
+  const workers = Array.from(
+    { length: Math.min(4, segmentUrls.length) },
+    async () => {
+      while (next < segmentUrls.length) {
+        const index = next++
+        buffers[index] = (await fetchAiBuffer(segmentUrls[index])).buffer
+      }
+    },
+  )
+  await Promise.all(workers)
+  for (const buffer of buffers) push(buffer)
+
+  const firstUrl = segmentUrls[0].split('?')[0]
+  const mp3 = /\.mp3$/i.test(firstUrl)
+  return {
+    buffer: Buffer.concat(parts),
+    ext: mp3 ? 'mp3' : 'm4a',
+    mime: mp3 ? 'audio/mpeg' : 'audio/mp4',
+  }
+}
+
+async function prepareAiAudio(trackId) {
+  let hlsError = null
+
+  // HLS содержит полный трек. Progressive-транскодинг у SoundCloud иногда
+  // оказывается 30-секундным превью, поэтому он только запасной вариант.
+  try {
+    const hlsStream = await getStream(trackId, 'high', { protocol: 'hls' })
+    if (hlsStream && hlsStream.url) {
+      aiProgress(trackId, 'download', 'Скачиваю аудио трека для распознавания…')
+      try {
+        return await downloadAiHls(hlsStream.url, trackId)
+      } catch (err) {
+        // Битой/зашифрованной HLS-дорожке даём второй шанс через MP3.
+        hlsError = err
+      }
+    }
+  } catch (err) {
+    hlsError = err
+  }
+
+  let stream = null
+  try {
+    stream = await getStream(trackId, 'high', { protocol: 'progressive' })
+  } catch (err) {
+    throw hlsError || err
+  }
+  if (!stream || !stream.url) {
+    throw hlsError || new Error('Не удалось получить аудио трека')
+  }
+  if (/\/preview\//i.test(stream.url)) {
+    throw new Error('Доступен только 30-секундный фрагмент — ИИ не распознает весь текст')
+  }
+
+  aiProgress(trackId, 'download', 'Скачиваю аудио трека для распознавания…')
+  const audio = await fetchAiBuffer(stream.url)
+  const mp3 = /mpeg|mp3/i.test(stream.mime || '') || /\.mp3(?:$|\?)/i.test(stream.url)
+  return {
+    buffer: audio.buffer,
+    ext: mp3 ? 'mp3' : 'm4a',
+    mime: mp3 ? 'audio/mpeg' : 'audio/mp4',
+  }
+}
+
+function formatLrcTimestamp(seconds) {
+  const total = Math.max(0, Math.round((Number(seconds) || 0) * 100))
+  const minutes = Math.floor(total / 6000)
+  const secs = Math.floor((total % 6000) / 100)
+  const frac = total % 100
+  return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(frac).padStart(2, '0')}`
+}
+
+function aiSegmentsToLyrics(segments, durationSeconds) {
+  const rows = []
+  for (const segment of Array.isArray(segments) ? segments : []) {
+    const text = normalizeLyricsText(segment && segment.text)
+    if (!text) continue
+    let start = Number(segment.start)
+    let end = Number(segment.end)
+    if (!Number.isFinite(start)) start = 0
+    if (!Number.isFinite(end) || end < start) end = start
+    rows.push({ start: Math.max(0, start), end: Math.max(start, end), text })
+  }
+
+  if (!rows.length) return null
+
+  rows.sort((a, b) => a.start - b.start)
+  const syncedLyrics = rows
+    .map((row) => `[${formatLrcTimestamp(row.start)}] ${row.text}`)
+    .join('\n')
+  const plainLyrics = rows.map((row) => row.text).join('\n')
+
+  return {
+    syncedLyrics,
+    plainLyrics,
+    segments: rows,
+    duration: Number(durationSeconds) || 0,
+  }
+}
+
+async function readAiResponse(res) {
+  const text = await res.text()
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    const raw =
+      (data && data.error && (data.error.message || data.error)) ||
+      (data && data.message) ||
+      text.slice(0, 300) ||
+      `HTTP ${res.status}`
+    const err = new Error(String(raw))
+    err.status = res.status
+    throw err
+  }
+  return data
+}
+
+async function transcribeWithGroq(audio, apiKey) {
+  const form = new FormData()
+  form.append('file', new Blob([audio.buffer], { type: audio.mime }), `audio.${audio.ext}`)
+  form.append('model', GROQ_WHISPER_MODEL)
+  form.append('response_format', 'verbose_json')
+  form.append('timestamp_granularities[]', 'segment')
+
+  const res = await fetch(GROQ_TRANSCRIBE_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(180000),
+  })
+  const data = await readAiResponse(res)
+  const segments = Array.isArray(data && data.segments) ? data.segments : []
+  return {
+    provider: 'groq',
+    model: GROQ_WHISPER_MODEL,
+    text: String((data && data.text) || ''),
+    segments,
+  }
+}
+
+async function transcribeWithHuggingFace(audio, apiKey) {
+  let lastError = null
+  for (const url of HF_TRANSCRIBE_URLS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': audio.mime,
+          Accept: 'application/json',
+        },
+        body: audio.buffer,
+        signal: AbortSignal.timeout(180000),
+      })
+      const data = await readAiResponse(res)
+      const rawSegments = Array.isArray(data && data.chunks)
+        ? data.chunks
+        : Array.isArray(data && data.segments)
+          ? data.segments
+          : []
+      const segments = rawSegments
+        .map((chunk) => {
+          if (Array.isArray(chunk.timestamp)) {
+            return {
+              start: Number(chunk.timestamp[0]) || 0,
+              end: Number(chunk.timestamp[1]) || 0,
+              text: chunk.text,
+            }
+          }
+          return {
+            start: Number(chunk.start) || 0,
+            end: Number(chunk.end) || 0,
+            text: chunk.text,
+          }
+        })
+        .filter((chunk) => chunk.text)
+      return {
+        provider: 'huggingface',
+        model: HF_WHISPER_MODEL,
+        text: String((data && data.text) || ''),
+        segments,
+      }
+    } catch (err) {
+      lastError = err
+      if (err && err.status === 404) continue
+      throw err
+    }
+  }
+  throw lastError || new Error('Hugging Face не ответил')
+}
+
+function resolveAiProvider(preference) {
+  const groqKey = String(config.groqApiKey || '').trim()
+  const hfKey = String(config.hfApiKey || '').trim()
+  const wanted = preference || getSettings().lyricsAiProvider || 'auto'
+
+  if (wanted === 'groq') {
+    if (!groqKey) throw new Error('Добавь ключ Groq API в настройках текстов')
+    return { provider: 'groq', key: groqKey }
+  }
+  if (wanted === 'huggingface') {
+    if (!hfKey) throw new Error('Добавь токен Hugging Face в настройках текстов')
+    return { provider: 'huggingface', key: hfKey }
+  }
+  if (groqKey) return { provider: 'groq', key: groqKey }
+  if (hfKey) return { provider: 'huggingface', key: hfKey }
+  throw new Error('Добавь бесплатный ключ Groq или Hugging Face в настройках текстов')
+}
+
+function aiErrorMessage(err) {
+  const status = Number(err && err.status) || 0
+  const message = String((err && err.message) || '').trim()
+  if (status === 401 || status === 403) return 'Ключ API не принят — проверь его в настройках'
+  if (status === 429) return 'Лимит бесплатного тарифа исчерпан — попробуй позже'
+  if (status === 413) return 'Аудио слишком большое для бесплатного тарифа'
+  if (status === 503) return 'Сервис распознавания временно недоступен'
+  if (/model.*(?:loading|not found)/i.test(message)) return 'Модель ещё загружается на сервере — повтори через минуту'
+  return message || 'Не удалось распознать текст'
+}
+
+async function transcribeTrackAudio(trackId, options = {}) {
+  const id = Number(trackId)
+  if (!id) throw new Error('Не выбран трек')
+
+  const { provider, key } = resolveAiProvider(options.provider)
+  aiProgress(id, 'download', 'Готовлю аудио трека…')
+  const audio = await prepareAiAudio(id)
+
+  aiProgress(
+    id,
+    'transcribe',
+    provider === 'groq'
+      ? 'Отправляю аудио в Groq Whisper…'
+      : 'Отправляю аудио в Hugging Face…',
+  )
+  const result =
+    provider === 'groq'
+      ? await transcribeWithGroq(audio, key)
+      : await transcribeWithHuggingFace(audio, key)
+
+  const durationSeconds =
+    Number(options.durationMs) > 0
+      ? Math.round(Number(options.durationMs) / 1000)
+      : Math.round((Number(options.duration) || 0) / 1000)
+
+  let segments = result.segments
+  if (!segments.length && result.text) {
+    segments = [{ start: 0, end: durationSeconds, text: result.text }]
+  }
+
+  const lyrics = aiSegmentsToLyrics(segments, durationSeconds)
+  if (!lyrics) throw new Error('Сервис не вернул распознанный текст')
+
+  const label = provider === 'groq' ? 'Groq' : 'Hugging Face'
+  aiProgress(id, 'done', 'Текст распознан')
+  return {
+    ok: true,
+    provider,
+    model: result.model,
+    source: `AI · ${label}`,
+    syncedLyrics: lyrics.syncedLyrics,
+    plainLyrics: lyrics.plainLyrics,
+    segments: lyrics.segments,
+    duration: lyrics.duration,
+  }
+}
+
+const aiJobs = new Map()
 
 
 
@@ -2659,6 +3173,69 @@ function discordButton(label, url) {
   return { label: text, url: href }
 }
 
+// Локальный медиа-прокси отдаёт обложки с 127.0.0.1, а Discord принимает
+// только публичные https-ссылки. Возвращаем исходный адрес CDN.
+function unproxyDiscordImage(raw) {
+  const value = String(raw || '').trim()
+  if (!value) return ''
+  try {
+    const url = new URL(value)
+    if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return value
+    const match = url.pathname.match(/^\/sc-media\/([^/]+)(\/.*)$/)
+    if (!match || !isMediaHost(match[1])) return value
+    return `https://${match[1]}${match[2]}${url.search}`
+  } catch {
+    return value
+  }
+}
+
+function cleanDiscordImageUrl(raw) {
+  let value = unproxyDiscordImage(raw)
+  if (!value) return ''
+  value = value.replace(/[\s\u0000-\u001f\u007f]+/g, '')
+  if (/^http:\/\//i.test(value)) value = value.replace(/^http:/i, 'https:')
+  if (!/^https:\/\//i.test(value)) return ''
+
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || !url.hostname) return ''
+    // SoundCloud отдаёт artwork_url размером 100×100 с суффиксом -large.
+    // Для статуса нужна картинка покрупнее.
+    url.pathname = url.pathname.replace(/-large\./i, '-t500x500.')
+    // Убираем трекинговые параметры: Discord-прокси они не нужны.
+    if (/(^|\.)sndcdn\.com$/i.test(url.hostname) || /(^|\.)ytimg\.com$/i.test(url.hostname)) {
+      url.search = ''
+      url.hash = ''
+    }
+    return url.toString()
+  } catch {
+    return ''
+  }
+}
+
+function discordArtworkFor(payload) {
+  const id = String((payload && payload.id) || '')
+  const videoId = String(
+    (payload && payload.videoId) || (id.startsWith('yt:') ? id.slice(3) : ''),
+  ).trim()
+  if (videoId) {
+    return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`
+  }
+
+  const artwork = cleanDiscordImageUrl(payload && payload.artwork)
+  if (artwork) return artwork
+  return ''
+}
+
+function discordFallbackImage() {
+  const configured = String(config.largeImageKey || '').trim()
+  if (/^https:\/\//i.test(configured)) {
+    return cleanDiscordImageUrl(configured) || DEFAULT_DISCORD_ASSET
+  }
+  if (/^[A-Za-z0-9_-]{2,64}$/.test(configured)) return configured
+  return DEFAULT_DISCORD_ASSET
+}
+
 function buildActivity(payload) {
   if (!payload || !payload.title) return null
 
@@ -2679,16 +3256,11 @@ function buildActivity(payload) {
     instance: false,
   }
 
-  const artwork = String(payload.artwork || '').trim()
-  const fallbackAsset = String(config.largeImageKey || '').trim()
-  const largeImage = /^https?:\/\//i.test(artwork)
-    ? artwork
-    : fallbackAsset || MOD_ICON_URL
-  if (largeImage) {
-    activity.assets = {
-      large_image: largeImage,
-      large_text: 'SoundCloud Mod',
-    }
+  const largeImageKey = discordArtworkFor(payload) || discordFallbackImage()
+  console.log('[Discord RPC] Image URL:', largeImageKey)
+  activity.assets = {
+    large_image: largeImageKey,
+    large_text: 'SoundCloud Mod',
   }
 
   if (!paused && settings.discordShowProgress) {
@@ -3742,6 +4314,28 @@ ipcMain.handle('lyrics:get', async (_event, options = {}) => {
   return findLyrics(title, artist, durationMs > 0 ? Math.round(durationMs / 1000) : 0)
 })
 
+ipcMain.handle('lyrics:transcribe', async (_event, options = {}) => {
+  const trackId = Number(options.trackId)
+  if (!trackId) return { ok: false, error: 'Не выбран трек' }
+  if (aiJobs.has(trackId)) return aiJobs.get(trackId)
+
+  const job = (async () => {
+    try {
+      return await transcribeTrackAudio(trackId, options)
+    } catch (err) {
+      const message = aiErrorMessage(err)
+      return {
+        ok: false,
+        error: message,
+        needsKey: /Добавь (?:бесплатный )?ключ|Добавь токен/i.test(message),
+      }
+    }
+  })().finally(() => aiJobs.delete(trackId))
+
+  aiJobs.set(trackId, job)
+  return job
+})
+
 ipcMain.handle('sc:client-id', async () => {
   if (config.clientId) clientIdCache = config.clientId
   const id = await getClientId()
@@ -3802,6 +4396,13 @@ function settingsPayload() {
       configured: Boolean(String(config.youtubeApiKey || '').trim()),
       available: true,
     },
+    lyrics: {
+      provider: getSettings().lyricsAiProvider,
+      groqKey: config.groqApiKey || '',
+      hfKey: config.hfApiKey || '',
+      groqConfigured: Boolean(String(config.groqApiKey || '').trim()),
+      hfConfigured: Boolean(String(config.hfApiKey || '').trim()),
+    },
     versions: {
       app: app.getVersion(),
       electron: process.versions.electron || '',
@@ -3819,6 +4420,7 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
   const discord = payload && payload.discord
   const soundcloud = payload && payload.soundcloud
   const youtube = payload && payload.youtube
+  const lyrics = payload && payload.lyrics
   const beforeSettings = getSettings()
   let appIdChanged = false
 
@@ -3842,6 +4444,17 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
   if (youtube && typeof youtube.apiKey === 'string') {
     const value = youtube.apiKey.trim()
     if (value !== config.youtubeApiKey) saveConfig({ youtubeApiKey: value })
+  }
+
+  if (lyrics) {
+    if (typeof lyrics.groqKey === 'string') {
+      const value = lyrics.groqKey.trim()
+      if (value !== config.groqApiKey) saveConfig({ groqApiKey: value })
+    }
+    if (typeof lyrics.hfKey === 'string') {
+      const value = lyrics.hfKey.trim()
+      if (value !== config.hfApiKey) saveConfig({ hfApiKey: value })
+    }
   }
 
   if (patch && Object.keys(patch).length) {

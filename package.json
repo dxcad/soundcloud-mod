@@ -1,7 +1,7 @@
 {
   "name": "soundcloud-mod",
   "productName": "SoundCloud Mod",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Unofficial SoundCloud desktop player with Discord Rich Presence, synced lyrics and deep customization",
   "main": "main.js",
   "license": "MIT",

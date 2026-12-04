@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('scApi', {
   userRepost: (options) => ipcRenderer.invoke('sc:user:repost', options),
   stream: (id, options) => ipcRenderer.invoke('sc:stream', id, options),
   lyricsGet: (options) => ipcRenderer.invoke('lyrics:get', options),
+  lyricsTranscribe: (options) => ipcRenderer.invoke('lyrics:transcribe', options),
+  onLyricsAiProgress: (cb) =>
+    ipcRenderer.on('lyrics:ai-progress', (_event, payload) => cb(payload)),
   clientId: () => ipcRenderer.invoke('sc:client-id'),
   refreshClientId: () => ipcRenderer.invoke('soundcloud:refresh'),
 

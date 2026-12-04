@@ -154,6 +154,13 @@
 
             <div class="lyrics-head-side">
               <span class="lyrics-source" id="lyricsSource" hidden></span>
+              <button type="button" class="lyrics-edit" id="lyricsAiHeader" title="Распознать текст через ИИ" aria-label="Распознать текст через ИИ">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3.4l1.5 4.1 4.1 1.5-4.1 1.5L12 14.6l-1.5-4.1L6.4 9l4.1-1.5L12 3.4Z" />
+                  <path d="M18.2 14.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z" />
+                  <path d="M5.4 14.6l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7.7-1.9Z" />
+                </svg>
+              </button>
               <button type="button" class="lyrics-edit" id="lyricsEditBtn" title="Изменить текст" aria-label="Изменить текст" hidden>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <path d="M4.6 19.4h3.3L18.2 9.1a2.2 2.2 0 0 0-3.1-3.1L4.8 16.3l-.2 3.1Z" stroke-linejoin="round" />
@@ -175,7 +182,7 @@
 
             <div class="lyrics-state" id="lyricsLoading" hidden>
               <span class="lyrics-spinner" aria-hidden="true"></span>
-              <p>Ищу текст…</p>
+              <p id="lyricsLoadingText">Ищу текст…</p>
             </div>
 
             <div class="lyrics-state lyrics-state-empty" id="lyricsEmpty" hidden>
@@ -189,9 +196,18 @@
               <p id="lyricsEmptyText">Текст появится здесь, как только его добавят в LRCLIB.</p>
               <div class="lyrics-empty-actions">
                 <button type="button" class="btn" id="lyricsRetry" hidden>Попробовать снова</button>
+                <button type="button" class="btn" id="lyricsAiBtn">Распознать текст через ИИ</button>
                 <button type="button" class="btn primary" id="lyricsManualBtn">Вставить текст вручную</button>
               </div>
             </div>
+          </div>
+
+          <div class="lyrics-offset" id="lyricsOffset" hidden>
+            <button type="button" class="lyrics-offset-btn" id="lyricsOffsetMinus" title="Текст раньше на 0,5 секунды">−0,5с</button>
+            <button type="button" class="lyrics-offset-value" id="lyricsOffsetReset" title="Сбросить сдвиг текста">
+              <span id="lyricsOffsetValue">0,0с</span>
+            </button>
+            <button type="button" class="lyrics-offset-btn" id="lyricsOffsetPlus" title="Текст позже на 0,5 секунды">+0,5с</button>
           </div>
 
           <div class="lyrics-editor" id="lyricsEditor" hidden>
@@ -371,6 +387,14 @@
                 <path d="M9.6 17.2V6.6l10.4-2v10.6" stroke-linecap="round" />
               </svg>
               Воспроизведение
+            </button>
+            <button class="nav-item" data-section="lyrics">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                <rect x="3.4" y="4.6" width="17.2" height="13.2" rx="2.4" />
+                <path d="M7 9.4h6.4M7 13h4M16.6 8.6l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7Z" />
+                <path d="M8 21h8" />
+              </svg>
+              Тексты песен
             </button>
             <button class="nav-item" data-section="discord">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -760,6 +784,70 @@
                 и создайте API-ключ. Не ограничивайте ключ по HTTP-ссылкам: приложение
                 обращается к API напрямую с этого компьютера. Квота бесплатного тарифа —
                 10 000 единиц в день; одного поиска хватает примерно на 100 запросов.
+              </p>
+            </section>
+
+            <section class="set-section" data-section="lyrics">
+              <h3>Тексты песен</h3>
+              <p class="hint">
+                Если LRCLIB не нашёл текст или прислал чужие строки, приложение может
+                распознать вокал через ИИ. Ключи хранятся только в
+                <code>config.json</code> на этом компьютере и не попадают в репозиторий.
+              </p>
+
+              <div class="field">
+                <label for="cfgGroqKey">Ключ Groq API — бесплатный и быстрый</label>
+                <div class="field-inline">
+                  <input
+                    id="cfgGroqKey"
+                    placeholder="gsk_…"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn tiny" id="groqHelp">Получить бесплатный ключ</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="cfgHfKey">Токен Hugging Face (необязательно)</label>
+                <div class="field-inline">
+                  <input
+                    id="cfgHfKey"
+                    placeholder="hf_…"
+                    spellcheck="false"
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn tiny" id="hfHelp">Получить токен</button>
+                </div>
+              </div>
+
+              <div class="set-row">
+                <div class="label">
+                  <b>Сервис распознавания</b>
+                  <span>«Авто» выбирает Groq, если добавлены оба ключа</span>
+                </div>
+                <div class="segmented" data-setting="lyricsAiProvider">
+                  <button data-value="auto">Авто</button>
+                  <button data-value="groq">Groq</button>
+                  <button data-value="huggingface">HF</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div class="label">
+                  <b>Распознавать автоматически</b>
+                  <span>Запускать ИИ, когда LRCLIB не нашёл текст</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="false" data-setting="lyricsAutoTranscribe"></button>
+              </div>
+
+              <div class="status-box">
+                <span class="status-dot" id="lyricsAiDot"></span>
+                <span id="lyricsAiStatus">Ключ не добавлен — кнопка ИИ предложит открыть настройки.</span>
+              </div>
+
+              <p class="hint">
+                Groq Whisper принимает файлы до 24 МБ и распознаёт обычные треки за
+                несколько секунд. Hugging Face используется как запасной вариант.
+                Ключи необязательны: без них работают LRCLIB и ручной текст.
               </p>
             </section>
 
