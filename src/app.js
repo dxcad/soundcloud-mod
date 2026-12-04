@@ -5634,7 +5634,6 @@ async function transcribeLyrics(track = state.track, options = {}) {
       artist: track.user,
       durationMs: track.duration || state.duration || 0,
     })
-    if (token !== lyricsToken) return false
     if (!result || !result.ok) {
       throw new Error((result && result.error) || 'Не удалось распознать текст')
     }
@@ -5650,10 +5649,13 @@ async function transcribeLyrics(track = state.track, options = {}) {
       plainLyrics: String(result.plainLyrics || ''),
       ai: true,
     }
+    // Сохраняем результат даже если пользователь уже закрыл окно текста
+    // или переключил трек: повторное распознавание не потратит лимит API.
     persistAiLyrics(id, data, track)
     rememberLyrics(id, data, track)
-    applyLyricsData(track, data, { ai: true, token })
-    showToast('Текст распознан и сохранён')
+
+    const applied = applyLyricsData(track, data, { ai: true, token })
+    if (applied) showToast('Текст распознан и сохранён')
     return true
   } catch (err) {
     if (token !== lyricsToken) return false

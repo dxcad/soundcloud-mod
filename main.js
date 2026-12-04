@@ -1792,9 +1792,12 @@ function aiSegmentsToLyrics(segments, durationSeconds) {
   if (!rows.length) return null
 
   rows.sort((a, b) => a.start - b.start)
-  const syncedLyrics = rows
-    .map((row) => `[${formatLrcTimestamp(row.start)}] ${row.text}`)
-    .join('\n')
+  // Если сервис вернул только сплошной текст без таймкодов, караоке-режим
+  // включить нельзя — показываем обычный текст без кнопок сдвига.
+  const onlyWholeTrack = rows.length === 1 && rows[0].start === 0
+  const syncedLyrics = onlyWholeTrack
+    ? ''
+    : rows.map((row) => `[${formatLrcTimestamp(row.start)}] ${row.text}`).join('\n')
   const plainLyrics = rows.map((row) => row.text).join('\n')
 
   return {
