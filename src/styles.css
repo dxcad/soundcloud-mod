@@ -6270,3 +6270,93 @@ html[data-preset="minimal"] body.line-progress .wave-line-fill {
 }
 
 
+
+/* --------------------------------------------------------- YouTube source */
+
+.meta-sub {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.meta-sub .artist {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.6;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+}
+
+.source-badge.soundcloud {
+  background: rgba(255, 85, 0, 0.14);
+  color: #ff9a5c;
+}
+
+.source-badge.youtube {
+  background: rgba(255, 45, 45, 0.14);
+  color: #ff7a7a;
+}
+
+.row-sub .source-badge {
+  margin-left: -2px;
+}
+
+.search-source-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.search-source-note b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.search-source-note .btn {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.yt-frame {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  height: 2px;
+  border: 0;
+  opacity: 0.01;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.card-source {
+  display: block;
+  margin-top: 4px;
+}
+
+.row-title .source-badge,
+.pf-title-row .source-badge {
+  margin-left: 6px;
+  vertical-align: middle;
+}

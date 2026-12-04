@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('scApi', {
   settingsGet: () => ipcRenderer.invoke('settings:get'),
   settingsSet: (payload) => ipcRenderer.invoke('settings:set', payload),
   settingsReset: () => ipcRenderer.invoke('settings:reset'),
+  youtubeBridge: () => ipcRenderer.invoke('yt:bridge'),
 
   openConfigFolder: () => ipcRenderer.invoke('config:open'),
   onOpenSettings: (cb) => ipcRenderer.on('app:open-settings', (_event, section) => cb(section)),

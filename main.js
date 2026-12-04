@@ -4,6 +4,8 @@ const { app, BrowserWindow, ipcMain, shell, net, session, Menu, Tray, nativeImag
 const path = require('node:path')
 const fs = require('node:fs')
 const zlib = require('node:zlib')
+const http = require('node:http')
+const crypto = require('node:crypto')
 const { DiscordRPC } = require('./discord-rpc')
 
 const UA =
@@ -109,6 +111,7 @@ const DEFAULTS = {
   discordAppId: process.env.SC_DISCORD_APP_ID || '',
   largeImageKey: process.env.SC_DISCORD_LARGE_IMAGE_KEY || '',
   clientId: process.env.SC_CLIENT_ID || '',
+  youtubeApiKey: process.env.SC_YOUTUBE_API_KEY || '',
   account: null,
   settings: {},
   window: null,
@@ -318,6 +321,380 @@ async function httpRequest(
   } catch {
     return text
   }
+}
+
+/* --------------------------------------------------------------- youtube */
+
+function parseYouTubeDuration(value) {
+  const match = String(value || '').match(
+    /^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i,
+  )
+  if (!match) return 0
+  const days = Number(match[1]) || 0
+  const hours = Number(match[2]) || 0
+  const minutes = Number(match[3]) || 0
+  const seconds = Number(match[4]) || 0
+  return Math.round((((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000)
+}
+
+async function youtubeApiGet(url, timeout = 20000) {
+  const headers = { 'User-Agent': UA, Accept: 'application/json' }
+  let res
+  try {
+    res = await net.fetch(url, { headers, signal: AbortSignal.timeout(timeout) })
+  } catch (chromiumError) {
+    try {
+      res = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) })
+    } catch (nodeError) {
+      const reason =
+        (nodeError.cause && nodeError.cause.code) ||
+        nodeError.message ||
+        chromiumError.message
+      throw new Error('YouTube недоступен: ' + reason)
+    }
+  }
+
+  let body = null
+  try {
+    body = await res.json()
+  } catch {}
+
+  if (!res.ok) {
+    const details =
+      body && body.error && Array.isArray(body.error.errors) ? body.error.errors[0] : null
+    const err = new Error((body && body.error && body.error.message) || `HTTP ${res.status}`)
+    err.status = res.status
+    err.reason = (details && details.reason) || ''
+    throw err
+  }
+  return body || {}
+}
+
+function youtubeErrorMessage(err) {
+  const reason = String((err && err.reason) || '')
+  const status = Number(err && err.status) || 0
+  if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') {
+    return 'квота YouTube API на сегодня исчерпана'
+  }
+  if (reason === 'keyInvalid' || reason === 'badRequest' || status === 400) {
+    return 'проверьте ключ YouTube API'
+  }
+  if (reason === 'accessNotConfigured') {
+    return 'включите YouTube Data API v3 для этого ключа'
+  }
+  if (status === 403) return 'YouTube API отклонил запрос — проверьте ключ и квоту'
+  return (err && err.message) || 'не удалось получить ответ'
+}
+
+function mapYouTubeTrack(item, details) {
+  const videoId = String((item && item.id && item.id.videoId) || (item && item.id) || '')
+  if (!videoId) return null
+
+  const snippet = (details && details.snippet) || (item && item.snippet) || {}
+  const content = (details && details.contentDetails) || {}
+  const thumbnails = snippet.thumbnails || {}
+  const thumb =
+    thumbnails.maxres || thumbnails.high || thumbnails.medium || thumbnails.default || {}
+
+  return {
+    id: 'yt:' + videoId,
+    source: 'youtube',
+    videoId,
+    title: snippet.title || 'Без названия',
+    user: snippet.channelTitle || 'YouTube',
+    userId: 0,
+    userPermalink: '',
+    permalink: 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId),
+    artwork: thumb.url || '',
+    duration: parseYouTubeDuration(content.duration),
+    plays: 0,
+    likes: 0,
+    reposts: 0,
+    comments: 0,
+    genre: '',
+    createdAt: snippet.publishedAt || '',
+    policy: 'ALLOW',
+    streamable: true,
+    goPlus: false,
+  }
+}
+
+async function searchYouTube(query, apiKey, limit = 20) {
+  const key = String(apiKey || '').trim()
+  if (!key) return { configured: false, tracks: [], error: '' }
+
+  try {
+    const searchParams = new URLSearchParams({
+      part: 'snippet',
+      type: 'video',
+      maxResults: String(Math.min(Math.max(limit, 1), 25)),
+      q: query,
+      videoCategoryId: '10',
+      key,
+      order: 'relevance',
+      safeSearch: 'none',
+    })
+    const search = await youtubeApiGet(
+      'https://www.googleapis.com/youtube/v3/search?' + searchParams.toString(),
+    )
+
+    const items = Array.isArray(search.items) ? search.items : []
+    const pairs = items
+      .map((item) => ({
+        item,
+        id: String((item.id && item.id.videoId) || ''),
+      }))
+      .filter((pair) => pair.id)
+    const ids = pairs.map((pair) => pair.id)
+    if (!ids.length) return { configured: true, tracks: [], error: '' }
+
+    const detailsParams = new URLSearchParams({
+      part: 'snippet,contentDetails',
+      id: ids.join(','),
+      key,
+    })
+    const details = await youtubeApiGet(
+      'https://www.googleapis.com/youtube/v3/videos?' + detailsParams.toString(),
+    )
+    const byId = new Map(
+      (Array.isArray(details.items) ? details.items : []).map((item) => [
+        String(item.id),
+        item,
+      ]),
+    )
+
+    const tracks = pairs
+      .map((pair) => mapYouTubeTrack(pair.item, byId.get(pair.id)))
+      .filter(Boolean)
+
+    return { configured: true, tracks, error: '' }
+  } catch (err) {
+    return { configured: true, tracks: [], error: youtubeErrorMessage(err) }
+  }
+}
+
+// YouTube IFrame API не запускается со страницы file:// (ошибка 153),
+// поэтому отдаём крошечную страницу-мост с локального HTTP-сервера.
+const YOUTUBE_BRIDGE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube bridge</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}#player{width:100%;height:100%}</style>
+</head>
+<body>
+<div id="player"></div>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+(function () {
+  var token = new URLSearchParams(location.search).get('token') || '';
+  var player = null;
+  var ready = false;
+  var pending = [];
+  var lastPost = 0;
+  var currentVideoId = '';
+  var poll = 0;
+  var apiTimer = setTimeout(function () {
+    if (!window.YT || !window.YT.Player) {
+      send('yt:event', { event: 'error', errorCode: 'api' });
+    }
+  }, 12000);
+
+  function send(type, data) {
+    try {
+      window.parent.postMessage(
+        Object.assign({ type: type, token: token }, data || {}),
+        '*'
+      );
+    } catch (e) {}
+  }
+
+  function postState(force) {
+    if (!ready || !player || typeof player.getCurrentTime !== 'function') return;
+    var now = Date.now();
+    if (!force && now - lastPost < 450) return;
+    lastPost = now;
+    var duration = 0;
+    var current = 0;
+    var playerState = -1;
+    try { duration = player.getDuration() * 1000 || 0; } catch (e) {}
+    try { current = player.getCurrentTime() * 1000 || 0; } catch (e) {}
+    try { playerState = player.getPlayerState(); } catch (e) {}
+    send('yt:event', {
+      event: 'time',
+      videoId: currentVideoId,
+      current: current,
+      duration: duration,
+      state: playerState
+    });
+  }
+
+  function apply(command) {
+    if (!ready || !player) {
+      pending.push(command);
+      return;
+    }
+    if (command.action === 'load') {
+      pending = [];
+      currentVideoId = String(command.videoId || '');
+      try {
+        if (command.autoplay === false) {
+          player.cueVideoById({
+            videoId: command.videoId,
+            startSeconds: Number(command.start) || 0
+          });
+        } else {
+          player.loadVideoById({
+            videoId: command.videoId,
+            startSeconds: Number(command.start) || 0
+          });
+        }
+      } catch (e) {
+        send('yt:event', { event: 'error', errorCode: -1 });
+      }
+    } else if (command.action === 'play') {
+      try { player.playVideo(); } catch (e) {}
+    } else if (command.action === 'pause') {
+      try { player.pauseVideo(); } catch (e) {}
+    } else if (command.action === 'seek') {
+      try {
+        player.seekTo(Number(command.seconds) || 0, true);
+        postState(true);
+      } catch (e) {}
+    } else if (command.action === 'volume') {
+      try {
+        player.setVolume(Math.max(0, Math.min(100, Number(command.volume) || 0)));
+      } catch (e) {}
+    } else if (command.action === 'stop') {
+      try { player.stopVideo(); } catch (e) {}
+    }
+  }
+
+  window.addEventListener('message', function (event) {
+    if (event.source !== window.parent) return;
+    var data = event.data;
+    if (!data || data.type !== 'yt:command' || data.token !== token) return;
+    apply(data);
+  });
+
+  window.onYouTubeIframeAPIReady = function () {
+    clearTimeout(apiTimer);
+    player = new YT.Player('player', {
+      width: '100%',
+      height: '100%',
+      playerVars: {
+        autoplay: 0,
+        controls: 0,
+        disablekb: 1,
+        enablejsapi: 1,
+        fs: 0,
+        iv_load_policy: 3,
+        modestbranding: 1,
+        playsinline: 1,
+        rel: 0,
+        origin: location.origin
+      },
+      events: {
+        onReady: function () {
+          ready = true;
+          send('yt:event', { event: 'ready' });
+          var queued = pending;
+          pending = [];
+          for (var i = 0; i < queued.length; i++) apply(queued[i]);
+          if (!poll) poll = setInterval(function () { postState(false); }, 500);
+        },
+        onStateChange: function (event) {
+          send('yt:event', {
+            event: 'state',
+            videoId: currentVideoId,
+            state: event.data
+          });
+          postState(true);
+        },
+        onError: function (event) {
+          send('yt:event', {
+            event: 'error',
+            videoId: currentVideoId,
+            errorCode: event.data
+          });
+        }
+      }
+    });
+  };
+
+  send('yt:event', { event: 'bridge' });
+})();
+</script>
+</body>
+</html>`
+
+let youtubeBridge = null
+let youtubeBridgePromise = null
+
+function ensureYoutubeBridge() {
+  if (youtubeBridge) return Promise.resolve(youtubeBridge)
+  if (youtubeBridgePromise) return youtubeBridgePromise
+
+  youtubeBridgePromise = new Promise((resolve, reject) => {
+    const token = crypto.randomBytes(24).toString('hex')
+    const server = http.createServer((req, res) => {
+      let url
+      try {
+        url = new URL(req.url || '/', 'http://127.0.0.1')
+      } catch {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+
+      if (url.pathname === '/favicon.ico') {
+        res.writeHead(204)
+        res.end()
+        return
+      }
+
+      if (url.pathname !== '/player.html' || url.searchParams.get('token') !== token) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Not found')
+        return
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      res.end(YOUTUBE_BRIDGE_HTML)
+    })
+
+    server.on('error', (err) => {
+      youtubeBridgePromise = null
+      reject(err)
+    })
+
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = address && address.port
+      youtubeBridge = {
+        server,
+        token,
+        url: 'http://127.0.0.1:' + port + '/player.html?token=' + token,
+      }
+      youtubeBridgePromise = null
+      resolve(youtubeBridge)
+    })
+  })
+
+  return youtubeBridgePromise
+}
+
+function closeYoutubeBridge() {
+  if (!youtubeBridge) return
+  try {
+    youtubeBridge.server.close()
+  } catch {}
+  youtubeBridge = null
 }
 
 /* ---------------------------------------------------------------- lyrics */
@@ -902,6 +1279,7 @@ function mapTrack(track) {
 
   return {
     id: track.id,
+    source: 'soundcloud',
     title: track.title || 'Без названия',
     user: (track.user && track.user.username) || 'Неизвестный автор',
     userId: (track.user && track.user.id) || track.user_id || 0,
@@ -2525,15 +2903,21 @@ async function checkForUpdates({ force = false } = {}) {
 
 ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
   const query = String(q || '').trim()
-  if (!query) return { tracks: [], users: [], next: false }
+  if (!query) return { tracks: [], users: [], next: false, youtube: { configured: false, tracks: [], error: '' } }
 
-  const [tracksResult, usersResult] = await Promise.allSettled([
+  const youtubeKey = String(config.youtubeApiKey || '').trim()
+  const [tracksResult, usersResult, youtubeResult] = await Promise.allSettled([
     apiGet(
       `/search/tracks?q=${encodeURIComponent(query)}&limit=30&offset=${offset}&linked_partitioning=1`,
     ),
     apiGet(
       `/search/users?q=${encodeURIComponent(query)}&limit=12&offset=0&linked_partitioning=1`,
     ),
+    // YouTube отдаём только для первой страницы: поиск в приложении
+    // не листается, а дублировать выдачу при offset > 0 не нужно.
+    offset > 0
+      ? Promise.resolve({ configured: Boolean(youtubeKey), tracks: [], error: '' })
+      : searchYouTube(query, youtubeKey),
   ])
 
   if (tracksResult.status !== 'fulfilled') throw tracksResult.reason
@@ -2544,11 +2928,22 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
       ? usersResult.value
       : { collection: [] }
 
+  const youtube =
+    youtubeResult.status === 'fulfilled'
+      ? youtubeResult.value
+      : { configured: Boolean(youtubeKey), tracks: [], error: 'YouTube недоступен' }
+
   return {
     tracks: (data.collection || []).map(mapTrack).filter(Boolean),
     users: (userData.collection || []).map(mapUser).filter(Boolean),
     next: Boolean(data.next_href),
+    youtube,
   }
+})
+
+ipcMain.handle('yt:bridge', async () => {
+  const bridge = await ensureYoutubeBridge()
+  return { url: bridge.url }
 })
 
 ipcMain.handle('sc:resolve', async (_event, url) => {
@@ -2845,6 +3240,10 @@ function settingsPayload() {
       manualClientId: config.clientId || '',
       activeClientId: clientIdCache ? clientIdCache.slice(0, 6) + '…' : '',
     },
+    youtube: {
+      apiKey: config.youtubeApiKey || '',
+      configured: Boolean(String(config.youtubeApiKey || '').trim()),
+    },
     versions: {
       app: app.getVersion(),
       electron: process.versions.electron || '',
@@ -2861,6 +3260,7 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
   const patch = payload && payload.settings ? payload.settings : {}
   const discord = payload && payload.discord
   const soundcloud = payload && payload.soundcloud
+  const youtube = payload && payload.youtube
   const beforeSettings = getSettings()
   let appIdChanged = false
 
@@ -2879,6 +3279,11 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
       saveConfig({ clientId: value })
       clientIdCache = value
     }
+  }
+
+  if (youtube && typeof youtube.apiKey === 'string') {
+    const value = youtube.apiKey.trim()
+    if (value !== config.youtubeApiKey) saveConfig({ youtubeApiKey: value })
   }
 
   if (patch && Object.keys(patch).length) {
@@ -4123,6 +4528,7 @@ if (!gotLock) {
     clearTimeout(boundsTimer)
     saveWindowBounds()
     closeWriteWindow()
+    closeYoutubeBridge()
     if (rpc && !rpcShutdownStarted) {
       rpcShutdownStarted = true
       event.preventDefault()

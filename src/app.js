@@ -141,6 +141,7 @@ const els = {
   cfgAppId: $('#cfgAppId'),
   cfgAsset: $('#cfgAsset'),
   cfgClientId: $('#cfgClientId'),
+  cfgYoutubeKey: $('#cfgYoutubeKey'),
 
   discordDot: $('#discordDot'),
   discordStatus: $('#discordStatus'),
@@ -150,6 +151,14 @@ const els = {
   scStatus: $('#scStatus'),
   scRefresh: $('#scRefresh'),
   scVerify: $('#scVerify'),
+
+  ytDot: $('#ytDot'),
+  ytStatus: $('#ytStatus'),
+  ytVerify: $('#ytVerify'),
+  ytHelp: $('#ytHelp'),
+
+  ytFrame: $('#ytFrame'),
+  trackSource: $('#trackSource'),
 
   verApp: $('#verApp'),
   verElectron: $('#verElectron'),
@@ -459,6 +468,21 @@ let lastStreamUrl = ''
 let streamSession = null
 let streamWatchdog = 0
 const STREAM_LOAD_TIMEOUT = 5000
+
+const ytPlayer = {
+  bridgeUrl: '',
+  bridgePromise: null,
+  token: '',
+  bridgeReady: false,
+  ready: false,
+  pending: [],
+  videoId: '',
+  current: 0,
+  duration: 0,
+  playing: false,
+  ended: false,
+  failed: false,
+}
 
 /* ------------------------------------------------------------------ utils */
 
@@ -1289,6 +1313,8 @@ function rememberTrack(track) {
   const list = readRecent().filter((item) => String(item.id) !== String(track.id))
   list.unshift({
     id: track.id,
+    source: trackSource(track),
+    videoId: track.videoId || '',
     title: track.title,
     user: track.user,
     userId: track.userId,
@@ -1328,6 +1354,7 @@ function renderRecent(list) {
       `<span class="card-cover">${coverMarkup(track)}` +
       `<span class="card-play">${ICON.play}</span></span>` +
       `<span class="card-title">${esc(track.title)}</span>` +
+      `<span class="card-source">${sourceBadgeMarkup(track)}</span>` +
       author
 
     card.querySelectorAll('img').forEach((img) => {
@@ -1978,7 +2005,7 @@ function restoreView(descriptor) {
       descriptor.users || [],
       descriptor.title || 'Поиск',
       descriptor.sub || '',
-      { scroll: descriptor.scroll },
+      { scroll: descriptor.scroll, youtube: descriptor.youtube || null },
     )
     return
   } else if (descriptor.type === 'profile') {
@@ -2151,7 +2178,7 @@ function makeArtistRow(track, index) {
     `<button type="button" class="rowplay" title="Слушать">${ICON.play}</button>` +
     `<span class="row-cover">${cover}</span>` +
     '<span class="artist-row-main">' +
-    `<span class="row-title">${esc(track.title)}</span>` +
+    `<span class="row-title">${esc(track.title)}${sourceBadgeMarkup(track)}</span>` +
     '<span class="artist-row-stats">' +
     stats.map((item) => `<span>${esc(item)}</span>`).join('') +
     '</span>' +
@@ -2193,7 +2220,7 @@ function renderArtistTracks() {
 
   updateArtistMoreButton()
   markRows()
-  setProgress((audio.currentTime || 0) * 1000)
+  setProgress(trackPositionMs())
 }
 
 function updateArtistMoreButton() {
@@ -2616,7 +2643,7 @@ function renderProfileContent() {
   renderProfileMain()
   renderProfileSide()
   markRows()
-  updateProfileWaves((audio.currentTime || 0) * 1000)
+  updateProfileWaves(trackPositionMs())
 }
 
 function profileSectionHead(title, count, moreId) {
@@ -2803,6 +2830,7 @@ function makeProfileFeedCard(item, index, list) {
     `<div class="pf-context">${context}${date ? `<span class="pf-date">${esc(date)}</span>` : ''}</div>` +
     '<div class="pf-title-row">' +
     `<h3 class="pf-title">${esc(item.title)}</h3>` +
+    sourceBadgeMarkup(item) +
     (genre ? `<span class="pf-genre"># ${esc(genre)}</span>` : '') +
     '</div>' +
     '</div>' +
@@ -2861,7 +2889,7 @@ function makeProfileFeedCard(item, index, list) {
       event.preventDefault()
       event.stopPropagation()
       const ratio = state.track && String(state.track.id) === String(item.id)
-        ? clamp((audio.currentTime || 0) / Math.max(state.duration || item.duration || 1, 1), 0, 1)
+        ? clamp(trackPositionMs() / Math.max(state.duration || item.duration || 1, 1), 0, 1)
         : 0
       playProfileList(list, index, ratio)
     })
@@ -2929,7 +2957,7 @@ function makeProfileTrackRow(track, index, list) {
     `<button type="button" class="rowplay" title="Play">${ICON.play}</button>` +
     `<span class="row-cover">${coverMarkup(track)}</span>` +
     '<span class="artist-row-main">' +
-    `<span class="row-title">${esc(track.title)}</span>` +
+    `<span class="row-title">${esc(track.title)}${sourceBadgeMarkup(track)}</span>` +
     '<span class="artist-row-stats">' +
     (stats.length ? stats.map((item) => `<span>${esc(item)}</span>`).join('') : '<span>Track</span>') +
     '</span>' +
@@ -3036,6 +3064,7 @@ function profileLikeRow(track, index) {
     (track.userId
       ? `<button type="button" class="artist-link pf-like-author" data-user="${esc(track.userId)}">${esc(track.user)}</button>`
       : `<span class="pf-like-author">${esc(track.user)}</span>`) +
+    sourceBadgeMarkup(track) +
     (stats.length
       ? `<span class="pf-like-stats">${stats.map((item) => `<span>${item}</span>`).join('')}</span>`
       : '') +
@@ -3263,7 +3292,7 @@ async function loadMoreProfileFeed() {
     state.profileFeedCursor = result.nextHref || ''
     renderProfileMain()
     markRows()
-    updateProfileWaves((audio.currentTime || 0) * 1000)
+    updateProfileWaves(trackPositionMs())
   } catch (err) {
     showToast(errorText(err, 'Не удалось загрузить ленту'))
   } finally {
@@ -3300,7 +3329,7 @@ async function loadMoreProfileTracks() {
     state.profileTracksCursor = result.nextHref || ''
     renderProfileMain()
     markRows()
-    updateProfileWaves((audio.currentTime || 0) * 1000)
+    updateProfileWaves(trackPositionMs())
   } catch (err) {
     showToast(errorText(err, 'Не удалось загрузить треки'))
   } finally {
@@ -3519,6 +3548,7 @@ function makeSheetTrackRow(track, index, list, kind) {
     (track.userId
       ? `<button type="button" class="artist-link profile-sheet-artist" data-user="${esc(track.userId)}">${esc(track.user)}</button>`
       : `<span class="profile-sheet-artist">${esc(track.user)}</span>`) +
+    sourceBadgeMarkup(track) +
     (stats.length
       ? `<span class="profile-sheet-meta">${stats.map((item) => `<span>${esc(item)}</span>`).join('')}</span>`
       : '') +
@@ -3612,11 +3642,18 @@ async function doSearch(rawQuery) {
     } else {
       const result = await api.search(query)
       const users = result.users || []
-      if (!result.tracks.length && !users.length) {
-        showEmpty('Ничего не найдено', 'Попробуйте другое название или имя артиста.')
-        return
-      }
-      renderSearchResults(result.tracks || [], users, 'Поиск', query)
+      const youtube = result.youtube || { configured: false, tracks: [], error: '' }
+      const soundcloudTracks = (result.tracks || []).map((track) => ({
+        ...track,
+        source: track.source || 'soundcloud',
+      }))
+      const youtubeTracks = (youtube.tracks || []).map((track) => ({
+        ...track,
+        source: 'youtube',
+      }))
+      const tracks = deduplicateTracks([...soundcloudTracks, ...youtubeTracks])
+
+      renderSearchResults(tracks, users, 'Поиск', query, { youtube })
     }
   } catch (err) {
     showEmpty('Ошибка запроса', (err && err.message) || 'Не удалось получить данные от SoundCloud.')
@@ -3635,6 +3672,7 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
     users: users.slice(),
     title,
     sub,
+    youtube: options.youtube || null,
   }
   setTabs()
   els.hero.hidden = true
@@ -3644,6 +3682,19 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
 
   const fragment = document.createDocumentFragment()
   let tracksHost = null
+
+  if (options.youtube && (!options.youtube.configured || options.youtube.error)) {
+    const note = document.createElement('div')
+    note.className = 'search-source-note'
+    note.innerHTML =
+      '<span>' +
+      (!options.youtube.configured
+        ? '<b>YouTube не подключён.</b> Добавьте API-ключ в настройках, чтобы искать сразу на двух площадках.'
+        : `<b>YouTube:</b> ${esc(options.youtube.error)}`) +
+      '</span><button class="btn tiny" type="button">Настройки</button>'
+    note.querySelector('button').addEventListener('click', () => openSettings('youtube'))
+    fragment.appendChild(note)
+  }
 
   if (users.length) {
     const section = document.createElement('section')
@@ -3670,6 +3721,12 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
     tracksHost.className = 'list'
     section.appendChild(tracksHost)
     fragment.appendChild(section)
+  } else if (!users.length) {
+    const box = document.createElement('div')
+    box.className = 'empty'
+    box.innerHTML =
+      '<h3>Ничего не найдено</h3><p>Попробуйте другое название или имя артиста.</p>'
+    fragment.appendChild(box)
   }
 
   els.results.replaceChildren(fragment)
@@ -3754,6 +3811,7 @@ function makeRow(track, index) {
     (track.userId
       ? `<button type="button" class="artist-link" data-user="${esc(track.userId)}">${esc(track.user)}</button>`
       : `<span>${esc(track.user)}</span>`) +
+    sourceBadgeMarkup(track) +
     (track.genre ? `<span class="genre-tag">${esc(track.genre)}</span>` : '') +
     '</div></div>' +
     `<div class="row-dur">${fmtTime(track.duration)}</div>`
@@ -3802,7 +3860,7 @@ function appendLazyBatch(state) {
   state.rendered = end
 
   markRows()
-  updateProfileWaves((audio.currentTime || 0) * 1000)
+  updateProfileWaves(trackPositionMs())
 
   if (state.rendered >= items.length) stopLazyList(state)
   else observeLazyList(state)
@@ -3950,6 +4008,20 @@ async function syncLikeStatus(track) {
     return
   }
 
+  if (isYouTubeTrack(track)) {
+    setLikeUi(false, false)
+    if (els.likeBtn) {
+      els.likeBtn.disabled = true
+      els.likeBtn.title = 'Лайки доступны только для треков SoundCloud'
+    }
+    return
+  }
+
+  if (els.likeBtn) {
+    els.likeBtn.disabled = false
+    els.likeBtn.title = state.liked ? 'Убрать лайк в SoundCloud' : 'Лайкнуть в SoundCloud'
+  }
+
   const token = ++likeToken
   setLikeUi(isTrackLiked(id), false)
   if (!state.account) return
@@ -3998,6 +4070,11 @@ async function toggleLike() {
   const track = state.track
   if (!track || state.likeBusy) return
 
+  if (isYouTubeTrack(track)) {
+    showToast('Лайки доступны только для треков SoundCloud')
+    return
+  }
+
   if (!state.account) {
     showToast('Сначала подключи аккаунт SoundCloud')
     openAccount()
@@ -4037,6 +4114,111 @@ async function toggleLike() {
     state.likeBusy = false
     els.likeBtn.disabled = false
   }
+}
+
+/* --------------------------------------------------------- источники */
+
+function isYouTubeTrack(track) {
+  return Boolean(track && (track.source === 'youtube' || track.videoId))
+}
+
+function trackSource(track) {
+  return isYouTubeTrack(track) ? 'youtube' : 'soundcloud'
+}
+
+function sourceBadgeMarkup(track) {
+  if (!track) return ''
+  const source = trackSource(track)
+  const label = source === 'youtube' ? 'YouTube' : 'SoundCloud'
+  return `<span class="source-badge ${source}" title="${label}">${label}</span>`
+}
+
+function normalizeDedupText(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\(\[\{][^\)\]\}]*[\)\]\}]/g, ' ')
+    .replace(
+      /\b(?:official|video|audio|music\s+video|lyric\s+video|lyrics?|visuali[sz]er|premiere|exclusive|hd|hq|4k|8k|remaster(?:ed)?|mv|m\/v|explicit|clean|radio\s+edit)\b/gi,
+      ' ',
+    )
+    .replace(/\s+(?:feat(?:uring)?|ft)\.?\s+.*$/i, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function normalizeDedupArtist(value) {
+  return normalizeDedupText(value)
+    .replace(/\b(?:vevo|official|topic|channel|records?|tv)\b/g, ' ')
+    .replace(/(?:vevo|topic)$/i, '')
+    .replace(/\s+music$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function dedupTitleKey(title, artist) {
+  let key = normalizeDedupText(title)
+  const name = normalizeDedupArtist(artist)
+  if (name && key.startsWith(name + ' ')) key = key.slice(name.length + 1).trim()
+  return key
+}
+
+function isFullSourceTrack(track) {
+  if (!track) return false
+  if (isYouTubeTrack(track)) return true
+  return track.policy !== 'SNIP' && !track.goPlus && track.streamable !== false
+}
+
+// Одна и та же песня из SoundCloud и YouTube: сравниваем нормализованные
+// название и автора, а также длительность с допуском ±4 секунды.
+function deduplicateTracks(tracks) {
+  const result = []
+
+  for (const track of tracks || []) {
+    if (!track) continue
+
+    const title = dedupTitleKey(track.title, track.user)
+    const artist = normalizeDedupArtist(track.user)
+    let match = null
+
+    if (title && artist) {
+      match = result.find((existing) => {
+        if (!existing) return false
+        if (normalizeDedupArtist(existing.user) !== artist) return false
+        if (dedupTitleKey(existing.title, existing.user) !== title) return false
+
+        const a = Number(existing.duration) || 0
+        const b = Number(track.duration) || 0
+        if (a > 0 && b > 0 && Math.abs(a - b) > 4000) return false
+        return true
+      })
+    }
+
+    if (!match) {
+      result.push(track)
+      continue
+    }
+
+    // Полноценный SoundCloud-трек важнее YouTube-дубля. Если SoundCloud
+    // отдаёт только 30-секундный превью (SNIP), оставляем YouTube-версию.
+    if (isFullSourceTrack(track) && !isFullSourceTrack(match)) {
+      result[result.indexOf(match)] = track
+    }
+  }
+
+  return result
+}
+
+function trackPositionMs() {
+  if (isYouTubeTrack(state.track)) return Math.max(0, ytPlayer.current || 0)
+  return Math.max(0, (audio.currentTime || 0) * 1000)
+}
+
+function trackIsPlaying() {
+  if (isYouTubeTrack(state.track)) return Boolean(ytPlayer.playing)
+  return !audio.paused && !audio.ended
 }
 
 /* -------------------------------------------------------------- playback */
@@ -4444,9 +4626,207 @@ function recoverPlayback(token, reason) {
   loadStreamAttempt(session, next)
 }
 
+/* ------------------------------------------------------ YouTube-плеер */
+
+async function ensureYouTubeFrame() {
+  if (ytPlayer.bridgeUrl) return true
+  if (ytPlayer.bridgePromise) return ytPlayer.bridgePromise
+
+  ytPlayer.bridgePromise = (async () => {
+    try {
+      const bridge = await api.youtubeBridge()
+      if (!bridge || !bridge.url) throw new Error('локальный плеер не запустился')
+      ytPlayer.bridgeUrl = bridge.url
+      try {
+        ytPlayer.token = new URL(bridge.url).searchParams.get('token') || ''
+      } catch {}
+      els.ytFrame.src = bridge.url
+      return true
+    } catch (err) {
+      ytPlayer.bridgePromise = null
+      showToast('YouTube: ' + ((err && err.message) || 'не удалось запустить плеер'))
+      return false
+    }
+  })()
+
+  return ytPlayer.bridgePromise
+}
+
+function ytSend(command) {
+  if (!command || !ytPlayer.bridgeUrl) return false
+  if (!ytPlayer.bridgeReady) {
+    ytPlayer.pending.push(command)
+    return false
+  }
+  const frame = els.ytFrame && els.ytFrame.contentWindow
+  if (!frame) {
+    ytPlayer.pending.push(command)
+    return false
+  }
+  try {
+    frame.postMessage(
+      { type: 'yt:command', token: ytPlayer.token, ...command },
+      '*',
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+function flushYouTubeQueue() {
+  if (!ytPlayer.pending.length) return
+  const pending = ytPlayer.pending
+  ytPlayer.pending = []
+  for (const command of pending) ytSend(command)
+}
+
+function setPlayingState(playing) {
+  state.playing = Boolean(playing)
+  els.play.innerHTML = state.playing ? ICON.pause : ICON.play
+  markRows()
+  syncRpc()
+  syncVisualizerLoop()
+  updateVizStatus()
+}
+
+async function startYouTubeTrack(track) {
+  const token = playToken
+
+  ytPlayer.pending = []
+  ytPlayer.videoId = String(track.videoId || '')
+  ytPlayer.current = 0
+  ytPlayer.duration = Number(track.duration) || 0
+  ytPlayer.playing = false
+  ytPlayer.ended = false
+  ytPlayer.failed = false
+  ytPlayer.ready = false
+
+  state.duration = ytPlayer.duration
+  els.dur.textContent = fmtTime(state.duration)
+  setProgress(0, true)
+
+  if (!ytPlayer.videoId) {
+    onYouTubeError(2)
+    return
+  }
+
+  const ok = await ensureYouTubeFrame()
+  if (token !== playToken) return
+  if (!ok) {
+    onYouTubeError('api')
+    return
+  }
+
+  const ratio = state.pendingSeek
+  state.pendingSeek = null
+  const start = ratio != null && state.duration > 0 ? (ratio * state.duration) / 1000 : 0
+
+  ytSend({ action: 'load', videoId: ytPlayer.videoId, start, autoplay: true })
+
+  setTimeout(() => {
+    if (token !== playToken || !isYouTubeTrack(state.track)) return
+    if (ytPlayer.bridgeReady || ytPlayer.failed) return
+    onYouTubeError('api')
+  }, 15000)
+}
+
+function onYouTubeMessage(event) {
+  if (!els.ytFrame || event.source !== els.ytFrame.contentWindow) return
+  const data = event.data
+  if (!data || typeof data !== 'object' || data.type !== 'yt:event') return
+  if (ytPlayer.token && data.token !== ytPlayer.token) return
+  onYouTubeEvent(data)
+}
+
+function onYouTubeEvent(data) {
+  if (!data) return
+
+  if (data.event === 'bridge') return
+
+  if (data.event === 'ready') {
+    ytPlayer.bridgeReady = true
+    ytPlayer.ready = true
+    ytSend({ action: 'volume', volume: Math.round(state.volume * 100) })
+    flushYouTubeQueue()
+    return
+  }
+
+  if (!isYouTubeTrack(state.track)) return
+  if (data.videoId && ytPlayer.videoId && String(data.videoId) !== String(ytPlayer.videoId)) {
+    return
+  }
+
+  if (data.event === 'time' || data.event === 'state') {
+    if (data.current != null) ytPlayer.current = Math.max(0, Number(data.current) || 0)
+    if (data.duration) {
+      ytPlayer.duration = Math.max(0, Number(data.duration) || 0)
+      state.duration = ytPlayer.duration
+      els.dur.textContent = fmtTime(state.duration)
+    }
+
+    if (data.event === 'state' && data.state === 0) {
+      onYouTubeEnded()
+      return
+    }
+
+    if (data.state === 1) {
+      ytPlayer.ended = false
+      ytPlayer.playing = true
+      if (!state.playing) setPlayingState(true)
+    } else if (data.state === 2 || data.state === 5) {
+      ytPlayer.playing = false
+      if (state.playing) setPlayingState(false)
+    }
+
+    setProgress(ytPlayer.current)
+    if (state.lyricsOpen) syncLyricsTime(ytPlayer.current)
+    return
+  }
+
+  if (data.event === 'error') onYouTubeError(data.errorCode)
+}
+
+function onYouTubeEnded() {
+  if (ytPlayer.ended) return
+  ytPlayer.ended = true
+  ytPlayer.playing = false
+  setPlayingState(false)
+
+  if (state.settings.repeat) {
+    ytPlayer.ended = false
+    ytSend({ action: 'seek', seconds: 0 })
+    ytSend({ action: 'play' })
+  } else if (state.settings.autoplayNext) {
+    playNext(true)
+  }
+}
+
+function onYouTubeError(code) {
+  if (ytPlayer.failed) return
+  ytPlayer.failed = true
+  ytPlayer.playing = false
+
+  const value = String(code)
+  let message = 'YouTube: не удалось воспроизвести видео.'
+  if (value === '2') message = 'YouTube: некорректная ссылка на видео.'
+  else if (value === '5') message = 'YouTube: ошибка HTML5-плеера.'
+  else if (value === '100') message = 'YouTube: видео удалено или приватное.'
+  else if (value === '101' || value === '150') {
+    message = 'YouTube: это видео запрещено встраивать. Выберите другой результат.'
+  } else if (value === 'api') {
+    message = 'YouTube: не удалось загрузить IFrame API. Проверьте сеть.'
+  } else if (value === '-1') {
+    message = 'YouTube: локальный плеер вернул ошибку.'
+  }
+
+  setPlayingState(false)
+  showToast(message)
+}
+
 async function startTrack(track) {
   ++playToken
-  if (customizer.visualizer !== 'off') primeVisualizer()
+  if (!isYouTubeTrack(track) && customizer.visualizer !== 'off') primeVisualizer()
 
   state.track = track
   state.duration = track.duration || 0
@@ -4468,6 +4848,20 @@ async function startTrack(track) {
   resetAudioSource()
   els.play.innerHTML = ICON.play
 
+  if (isYouTubeTrack(track)) {
+    streamSession = null
+    clearStreamWatchdog()
+    await startYouTubeTrack(track)
+    return
+  }
+
+  ytPlayer.pending = []
+  ytPlayer.videoId = ''
+  ytPlayer.playing = false
+  ytPlayer.ended = false
+  ytPlayer.current = 0
+  ytSend({ action: 'stop' })
+
   beginStreamSession(track)
 }
 
@@ -4479,6 +4873,13 @@ function renderNowPlaying(track) {
   els.artist.dataset.user = artistId ? String(artistId) : ''
   els.artist.classList.toggle('artist-link', Boolean(artistId))
   els.artist.title = artistId ? 'Открыть профиль артиста' : ''
+
+  if (els.trackSource) {
+    const source = trackSource(track)
+    els.trackSource.hidden = false
+    els.trackSource.className = 'source-badge ' + source
+    els.trackSource.textContent = source === 'youtube' ? 'YouTube' : 'SoundCloud'
+  }
 
   if (track.artwork) {
     els.coverImg.src = track.artwork
@@ -4496,6 +4897,28 @@ function togglePlay() {
     if (state.queue.length) playIndex(0)
     return
   }
+
+  if (isYouTubeTrack(state.track)) {
+    if (ytPlayer.failed) {
+      startTrack(state.track)
+      return
+    }
+    if (ytPlayer.playing) {
+      ytPlayer.playing = false
+      setPlayingState(false)
+      ytSend({ action: 'pause' })
+      return
+    }
+    if (ytPlayer.ended) {
+      ytPlayer.ended = false
+      ytSend({ action: 'seek', seconds: 0 })
+    }
+    ytPlayer.playing = true
+    setPlayingState(true)
+    ytSend({ action: 'play' })
+    return
+  }
+
   if (audio.paused) {
     if (!streamSession && !lastStreamUrl && state.track) {
       startTrack(state.track)
@@ -4517,6 +4940,20 @@ function playNext(auto) {
 
 function playPrev() {
   if (!state.queue.length) return
+
+  if (isYouTubeTrack(state.track)) {
+    if (ytPlayer.current > 3000) {
+      ytPlayer.current = 0
+      ytPlayer.ended = false
+      ytSend({ action: 'seek', seconds: 0 })
+      setProgress(0, true)
+      syncRpc()
+      return
+    }
+    playIndex(state.qi > 0 ? state.qi - 1 : state.queue.length - 1)
+    return
+  }
+
   if (audio.currentTime > 3) {
     audio.currentTime = 0
     setProgress(0, true)
@@ -4529,6 +4966,17 @@ function playPrev() {
 function seekTo(ms) {
   const duration = state.duration || 0
   const target = clamp(ms, 0, duration || ms)
+
+  if (isYouTubeTrack(state.track)) {
+    ytPlayer.current = target
+    ytPlayer.ended = false
+    ytSend({ action: 'seek', seconds: target / 1000 })
+    setProgress(target, true)
+    syncRpc()
+    syncLyricsTime(target)
+    return
+  }
+
   if (audio.readyState > 0) {
     try {
       audio.currentTime = target / 1000
@@ -4918,7 +5366,7 @@ function renderLyricsState() {
     renderLyricsLines()
     requestAnimationFrame(() => {
       layoutLyricsScroll()
-      syncLyricsTime((audio.currentTime || 0) * 1000, true, false)
+      syncLyricsTime(trackPositionMs(), true, false)
     })
   } else {
     lyricsLineEls = []
@@ -5106,7 +5554,7 @@ function openLyrics() {
     if (state.lyrics.status === 'ready') {
       requestAnimationFrame(() => {
         layoutLyricsScroll()
-        syncLyricsTime((audio.currentTime || 0) * 1000, true, false)
+        syncLyricsTime(trackPositionMs(), true, false)
       })
     }
   }
@@ -5226,7 +5674,7 @@ function wireLyrics() {
     if (!state.lyricsOpen) return
     layoutLyricsScroll()
     if (state.lyrics.status === 'ready') {
-      syncLyricsTime((audio.currentTime || 0) * 1000, true, false)
+      syncLyricsTime(trackPositionMs(), true, false)
     }
   })
 }
@@ -5245,8 +5693,8 @@ function syncRpc() {
       artwork: state.track.artwork,
       permalink: state.track.permalink,
       duration: Math.round(state.duration || 0),
-      position: Math.round((audio.currentTime || 0) * 1000),
-      playing: !audio.paused && !audio.ended,
+      position: Math.round(trackPositionMs()),
+      playing: trackIsPlaying(),
     })
     .catch(() => {})
 }
@@ -5570,6 +6018,16 @@ function applyPayload(payload) {
       els.scStatus.textContent = 'Ключ ещё не получен — будет получен при первом запросе'
     }
   }
+  if (payload.youtube) {
+    if (document.activeElement !== els.cfgYoutubeKey) {
+      els.cfgYoutubeKey.value = payload.youtube.apiKey || ''
+    }
+    els.ytDot.classList.remove('err')
+    els.ytDot.classList.toggle('on', Boolean(payload.youtube.configured))
+    els.ytStatus.textContent = payload.youtube.configured
+      ? 'Ключ сохранён — YouTube ищется параллельно с SoundCloud'
+      : 'Ключ не задан — поиск работает только в SoundCloud'
+  }
   if (payload.versions) {
     els.verApp.textContent = payload.versions.app || '—'
     els.verElectron.textContent = payload.versions.electron || '—'
@@ -5614,6 +6072,7 @@ async function saveTextFields() {
     const payload = await api.settingsSet({
       discord: { appId: els.cfgAppId.value.trim(), asset: els.cfgAsset.value.trim() },
       soundcloud: { clientId: els.cfgClientId.value.trim() },
+      youtube: { apiKey: els.cfgYoutubeKey.value.trim() },
     })
     applyPayload(payload)
     refreshDiscordStatus()
@@ -5850,7 +6309,7 @@ function wireSettings() {
     }
   })
 
-  ;[els.cfgAppId, els.cfgAsset, els.cfgClientId].forEach((input) => {
+  ;[els.cfgAppId, els.cfgAsset, els.cfgClientId, els.cfgYoutubeKey].forEach((input) => {
     input.addEventListener('input', scheduleSaveText)
     input.addEventListener('change', saveTextFields)
     input.addEventListener('keydown', (event) => {
@@ -5913,6 +6372,38 @@ function wireSettings() {
     }
   })
 
+  els.ytVerify.addEventListener('click', async () => {
+    els.ytVerify.disabled = true
+    els.ytVerify.textContent = 'Проверяю…'
+    els.ytDot.classList.remove('on', 'err')
+    els.ytStatus.textContent = 'Сохраняю ключ и отправляю тестовый поиск…'
+    try {
+      await saveTextFields()
+      const result = await api.search('lofi')
+      const youtube = (result && result.youtube) || {}
+      if (youtube.error) throw new Error(youtube.error)
+      if (!youtube.configured) throw new Error('ключ не сохранён')
+      const count = (youtube.tracks || []).length
+      els.ytDot.classList.add('on')
+      els.ytStatus.textContent = count
+        ? `YouTube работает · найдено ${count} видео`
+        : 'Ключ принят, но YouTube не вернул видео по тестовому запросу'
+    } catch (err) {
+      els.ytDot.classList.remove('on')
+      els.ytDot.classList.add('err')
+      els.ytStatus.textContent = 'YouTube не работает: ' + ((err && err.message) || 'ошибка')
+    } finally {
+      els.ytVerify.disabled = false
+      els.ytVerify.textContent = 'Проверить'
+    }
+  })
+
+  els.ytHelp.addEventListener('click', () => {
+    api
+      .openExternal('https://console.cloud.google.com/apis/library/youtube.googleapis.com')
+      .catch(() => showToast('Не удалось открыть браузер'))
+  })
+
   els.resetSettings.addEventListener('click', async () => {
     try {
       const payload = await api.settingsReset()
@@ -5941,23 +6432,15 @@ function wireAudio() {
   els.vol.value = String(state.volume)
 
   audio.addEventListener('play', () => {
-    state.playing = true
-    els.play.innerHTML = ICON.pause
-    markRows()
-    syncRpc()
+    if (isYouTubeTrack(state.track)) return
+    setPlayingState(true)
     if (customizer.visualizer !== 'off') primeVisualizer()
-    syncVisualizerLoop()
-    updateVizStatus()
   })
 
   audio.addEventListener('pause', () => {
+    if (isYouTubeTrack(state.track)) return
     clearStreamWatchdog()
-    state.playing = false
-    els.play.innerHTML = ICON.play
-    markRows()
-    syncRpc()
-    syncVisualizerLoop()
-    updateVizStatus()
+    setPlayingState(false)
   })
 
   audio.addEventListener('playing', () => {
@@ -5966,12 +6449,14 @@ function wireAudio() {
   })
 
   audio.addEventListener('error', () => {
+    if (isYouTubeTrack(state.track)) return
     if (!audio.error || hls || !streamSession) return
     if (lastStreamUrl && audio.currentSrc && audio.currentSrc !== lastStreamUrl) return
     recoverPlayback(playToken, 'media')
   })
 
   audio.addEventListener('timeupdate', () => {
+    if (isYouTubeTrack(state.track)) return
     const ms = audio.currentTime * 1000
     setProgress(ms)
     if (state.lyricsOpen) syncLyricsTime(ms)
@@ -5983,6 +6468,7 @@ function wireAudio() {
   })
 
   audio.addEventListener('loadedmetadata', () => {
+    if (isYouTubeTrack(state.track)) return
     if (isFinite(audio.duration) && audio.duration > 0) {
       state.duration = audio.duration * 1000
       els.dur.textContent = fmtTime(state.duration)
@@ -5997,6 +6483,7 @@ function wireAudio() {
   })
 
   audio.addEventListener('ended', () => {
+    if (isYouTubeTrack(state.track)) return
     if (state.settings.repeat) {
       audio.currentTime = 0
       audio.play().catch(onPlayError)
@@ -6006,6 +6493,8 @@ function wireAudio() {
       els.play.innerHTML = ICON.play
     }
   })
+
+  window.addEventListener('message', onYouTubeMessage)
 }
 
 function wireControls() {
@@ -6023,6 +6512,9 @@ function wireControls() {
   els.vol.addEventListener('input', () => {
     state.volume = clamp(Number(els.vol.value), 0, 1)
     audio.volume = state.volume
+    if (isYouTubeTrack(state.track)) {
+      ytSend({ action: 'volume', volume: Math.round(state.volume * 100) })
+    }
     localStorage.setItem('sc_volume', String(state.volume))
   })
 
@@ -6152,10 +6644,10 @@ function wireControls() {
       togglePlay()
     } else if (event.code === 'ArrowRight') {
       event.preventDefault()
-      seekTo(audio.currentTime * 1000 + state.settings.seekStep * 1000)
+      seekTo(trackPositionMs() + state.settings.seekStep * 1000)
     } else if (event.code === 'ArrowLeft') {
       event.preventDefault()
-      seekTo(audio.currentTime * 1000 - state.settings.seekStep * 1000)
+      seekTo(trackPositionMs() - state.settings.seekStep * 1000)
     } else if (event.code === 'ArrowUp') {
       event.preventDefault()
       els.vol.value = String(clamp(state.volume + 0.05, 0, 1))

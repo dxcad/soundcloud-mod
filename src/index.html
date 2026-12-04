@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' https:; font-src 'self' data:"
+      content="default-src 'self'; img-src 'self' https: data: blob:; media-src 'self' https: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src 'self' https:; frame-src http://127.0.0.1:*; font-src 'self' data:"
     />
     <title>SoundCloud Mod</title>
     <link rel="icon" href="../assets/icon.png" />
@@ -256,7 +256,10 @@
             </div>
             <div class="meta">
               <div class="title" id="trackTitle">Ничего не играет</div>
-              <button type="button" class="artist" id="trackArtist">Выбери трек, чтобы начать</button>
+              <div class="meta-sub">
+                <button type="button" class="artist" id="trackArtist">Выбери трек, чтобы начать</button>
+                <span class="source-badge" id="trackSource" hidden></span>
+              </div>
             </div>
           </div>
 
@@ -312,6 +315,15 @@
           </div>
         </div>
       </footer>
+
+      <iframe
+        id="ytFrame"
+        class="yt-frame"
+        title="YouTube"
+        allow="autoplay; encrypted-media; picture-in-picture"
+        referrerpolicy="strict-origin-when-cross-origin"
+        aria-hidden="true"
+      ></iframe>
 
       <div class="settings-view" id="settingsView" hidden>
         <div class="settings-head">
@@ -373,6 +385,13 @@
                 <path d="M6.6 18.2h11.1a4.3 4.3 0 0 0 .5-8.57 6.1 6.1 0 0 0-11.6-.62 4.6 4.6 0 0 0 0 9.19Z" />
               </svg>
               SoundCloud
+            </button>
+            <button class="nav-item" data-section="youtube">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <rect x="2.8" y="5.4" width="18.4" height="13.2" rx="4" />
+                <path d="m10.2 9.4 5 2.6-5 2.6z" fill="currentColor" stroke="none" />
+              </svg>
+              YouTube
             </button>
             <button class="nav-item" data-section="about">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -709,6 +728,36 @@
                 <button class="btn tiny" id="scRefresh">Обновить</button>
                 <button class="btn tiny" id="scVerify">Проверить</button>
               </div>
+            </section>
+
+            <section class="set-section" data-section="youtube">
+              <h3>Второй источник музыки</h3>
+              <p class="hint">
+                Поиск идёт параллельно в SoundCloud и YouTube. Для YouTube нужен
+                собственный ключ YouTube Data API v3 — он хранится только в
+                <code>config.json</code> на этом компьютере и не попадает в репозиторий.
+              </p>
+              <div class="field">
+                <label for="cfgYoutubeKey">Ключ YouTube Data API v3</label>
+                <input
+                  id="cfgYoutubeKey"
+                  placeholder="AIza…"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="status-box">
+                <span class="status-dot" id="ytDot"></span>
+                <span id="ytStatus">Ключ не задан — поиск работает только в SoundCloud</span>
+                <button class="btn tiny" id="ytVerify">Проверить</button>
+                <button class="btn tiny" id="ytHelp">Получить ключ</button>
+              </div>
+              <p class="hint">
+                В Google Cloud включите <b>YouTube Data API v3</b> и создайте API-ключ.
+                Не ограничивайте ключ по HTTP-ссылкам: приложение обращается к API
+                напрямую с этого компьютера. Квота бесплатного тарифа — 10 000 единиц
+                в день; одного поиска хватает примерно на 100 запросов.
+              </p>
             </section>
 
             <section class="set-section" data-section="about">
