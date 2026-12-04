@@ -5,12 +5,43 @@ const path = require('node:path')
 const fs = require('node:fs')
 const zlib = require('node:zlib')
 const http = require('node:http')
+const https = require('node:https')
+const dns = require('node:dns')
 const crypto = require('node:crypto')
 const { DiscordRPC } = require('./discord-rpc')
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 const API = 'https://api-v2.soundcloud.com'
+
+// Медиа-CDN SoundCloud. В некоторых сетях (например, у российских
+// провайдеров) они блокируются по SNI: TLS-соединение устанавливается, но
+// данные не приходят. Те же файлы доступны через канонический домен
+// CloudFront, поэтому запросы к ним идут через локальный прокси.
+const MEDIA_HOSTS = [
+  'playback.media-streaming.soundcloud.cloud',
+  'cf-media.sndcdn.com',
+  'cf-hls-media.sndcdn.com',
+  'cf-preview-media.sndcdn.com',
+  'i1.sndcdn.com',
+  'i2.sndcdn.com',
+  'i3.sndcdn.com',
+  'i4.sndcdn.com',
+]
+const MEDIA_CDN_FALLBACKS = {
+  'playback.media-streaming.soundcloud.cloud': 'd1txhlldn8l7m5.cloudfront.net',
+  'cf-media.sndcdn.com': 'd3mym4xnhdwip8.cloudfront.net',
+  'cf-hls-media.sndcdn.com': 'd1ws1c3tu8ejje.cloudfront.net',
+  'cf-preview-media.sndcdn.com': 'dzgayf87dgjeq.cloudfront.net',
+  'i1.sndcdn.com': 'd36lkcxq7qra7v.cloudfront.net',
+  'i2.sndcdn.com': 'd36lkcxq7qra7v.cloudfront.net',
+  'i3.sndcdn.com': 'd36lkcxq7qra7v.cloudfront.net',
+  'i4.sndcdn.com': 'd36lkcxq7qra7v.cloudfront.net',
+}
+
+function isMediaHost(host) {
+  return MEDIA_HOSTS.includes(host)
+}
 
 // Discord Rich Presence: публичный Application ID мода.
 // Пользователю не нужно ничего настраивать — этот ID используется,
@@ -1438,6 +1469,7 @@ async function findLyrics(title, artist, duration) {
 const CLIENT_ID_PATTERNS = [
   /client_id\s*[:=]\s*["']([a-zA-Z0-9]{32})["']/,
   /"client_id"\s*:\s*"([a-zA-Z0-9]{32})"/,
+  /"clientId"\s*:\s*"([a-zA-Z0-9]{32})"/,
   /[?&]client_id=([a-zA-Z0-9]{32})/,
 ]
 
@@ -1451,24 +1483,50 @@ function findClientId(text) {
 }
 
 async function scrapeClientId() {
-  const html = await httpGet('https://soundcloud.com/', { json: false })
-  const direct = findClientId(html)
-  if (direct) return direct
+  // Основной сайт может быть недоступен (в РФ soundcloud.com часто
+  // отваливается по таймауту), а мобильная версия отдаёт тот же clientId
+  // в __NEXT_DATA__. Поэтому пробуем несколько страниц по очереди.
+  const pages = [
+    { url: 'https://m.soundcloud.com/', timeout: 10000, retries: 1 },
+    { url: 'https://soundcloud.com/', timeout: 5000, retries: 0 },
+  ]
 
-  const scripts = Array.from(html.matchAll(/<script[^>]+src="([^"]+\.js)"/g))
-    .map((m) => m[1])
-    .filter((src) => /sndcdn\.com/.test(src))
+  let lastError = null
 
-  // client_id живёт в JS-бандлах, свежие обычно в конце списка
-  for (const src of scripts.slice(-10).reverse()) {
+  for (const page of pages) {
+    let html = ''
     try {
-      const js = await httpGet(src, { json: false })
-      const id = findClientId(js)
-      if (id) return id
-    } catch {}
+      html = await httpGet(page.url, {
+        json: false,
+        timeout: page.timeout,
+        retries: page.retries,
+      })
+    } catch (error) {
+      lastError = error
+      continue
+    }
+
+    const direct = findClientId(html)
+    if (direct) return direct
+
+    const scripts = Array.from(html.matchAll(/<script[^>]+src="([^"]+\.js)"/g))
+      .map((m) => m[1])
+      .filter((src) => /sndcdn\.com/.test(src))
+
+    // client_id живёт в JS-бандлах, свежие обычно в конце списка
+    for (const src of scripts.slice(-10).reverse()) {
+      try {
+        const js = await httpGet(src, { json: false, timeout: 8000, retries: 0 })
+        const id = findClientId(js)
+        if (id) return id
+      } catch {}
+    }
   }
 
-  throw new Error('Не удалось получить client_id автоматически')
+  throw new Error(
+    'Не удалось получить client_id автоматически' +
+      (lastError && lastError.message ? `: ${lastError.message}` : ''),
+  )
 }
 
 async function getClientId(force = false) {
@@ -1496,9 +1554,19 @@ async function apiGet(pathOrUrl, retried = false) {
 
 /* -------------------------------------------------------------- soundcloud */
 
+function cdnImage(raw, size = 't500x500') {
+  let url = String(raw || '')
+  if (!url) return ''
+  if (size) url = url.replace('-large.', `-${size}.`)
+  // i1-i4.sndcdn.com отдают одни и те же файлы, но в некоторых сетях
+  // они блокируются по SNI. Проксируем через локальный медиа-сервер.
+  url = url.replace(/\/\/i[1-4]\.sndcdn\.com\//, '//i2.sndcdn.com/')
+  return proxyMediaUrl(url)
+}
+
 function artworkOf(track) {
   const raw = track.artwork_url || (track.user && track.user.avatar_url) || ''
-  return raw ? raw.replace('-large.', '-t500x500.') : ''
+  return cdnImage(raw)
 }
 
 function mapTrack(track) {
@@ -1608,8 +1676,8 @@ function mapUser(user) {
     username: user.username || '',
     name: user.full_name || user.username || '',
     permalink: user.permalink_url || '',
-    avatar: String(user.avatar_url || '').replace('-large.', '-t500x500.'),
-    banner: (visuals[0] && visuals[0].visual_url) || '',
+    avatar: cdnImage(user.avatar_url),
+    banner: cdnImage((visuals[0] && visuals[0].visual_url) || '', ''),
     description: user.description || '',
     verified: Boolean(user.verified),
     followers: user.followers_count || 0,
@@ -2564,9 +2632,11 @@ async function getStream(trackId, quality = 'high', options = {}) {
     )
   }
 
+  await startMediaProxy()
+
   const format = best.entry.item.format || {}
   return {
-    url: best.media.url,
+    url: proxyMediaUrl(best.media.url),
     protocol: format.protocol || 'progressive',
     mime: format.mime_type || 'audio/mpeg',
     duration: track.duration || 0,
@@ -2906,6 +2976,224 @@ function restoredWindowOptions() {
   if (Number.isFinite(saved.x)) options.x = saved.x
   if (Number.isFinite(saved.y)) options.y = saved.y
   return options
+}
+
+/* --------------------------------------------------- медиа-прокси SoundCloud */
+
+const mediaProxy = {
+  server: null,
+  port: 0,
+  starting: null,
+  cnames: new Map(),
+}
+
+async function mediaCdnCname(host) {
+  const cached = mediaProxy.cnames.get(host)
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.cname
+
+  try {
+    const names = await dns.promises.resolveCname(host)
+    const cname = (names || []).find((name) => /\.cloudfront\.net$/i.test(name))
+    if (cname) {
+      mediaProxy.cnames.set(host, { cname, at: Date.now() })
+      return cname
+    }
+  } catch {}
+
+  const fallback = MEDIA_CDN_FALLBACKS[host]
+  if (fallback) return fallback
+  return host
+}
+
+function mediaProxyBase(host = '') {
+  return `http://127.0.0.1:${mediaProxy.port}/sc-media${host ? `/${host}` : ''}`
+}
+
+function proxyMediaUrl(raw) {
+  if (!raw || !mediaProxy.port) return raw
+  try {
+    const url = new URL(raw)
+    if (!isMediaHost(url.hostname)) return raw
+    return mediaProxyBase(url.hostname) + url.pathname + url.search
+  } catch {
+    return raw
+  }
+}
+
+function proxyResponseHeaders(upstream) {
+  const headers = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Accept, Origin, Referer, User-Agent, Content-Type',
+    'Access-Control-Expose-Headers': '*',
+    'Content-Type': upstream.headers['content-type'] || 'application/octet-stream',
+  }
+  for (const key of [
+    'content-length',
+    'content-range',
+    'accept-ranges',
+    'etag',
+    'last-modified',
+    'cache-control',
+  ]) {
+    const value = upstream.headers[key]
+    if (value != null) headers[key] = value
+  }
+  return headers
+}
+
+async function handleMediaProxy(req, res) {
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Accept, Origin, Referer, User-Agent, Content-Type',
+    'Access-Control-Expose-Headers': '*',
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, cors)
+    res.end()
+    return
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, cors)
+    res.end()
+    return
+  }
+  const prefix = '/sc-media/'
+  if (!req.url || !req.url.startsWith(prefix)) {
+    res.writeHead(404, cors)
+    res.end('Not found')
+    return
+  }
+
+  const rest = req.url.slice(prefix.length)
+  const slash = rest.indexOf('/')
+  const host = slash > 0 ? rest.slice(0, slash) : ''
+  if (!host || !isMediaHost(host)) {
+    res.writeHead(404, cors)
+    res.end('Not found')
+    return
+  }
+
+  const upstreamPath = rest.slice(slash)
+  const cname = await mediaCdnCname(host)
+  const headers = {
+    Host: host,
+    'User-Agent': UA,
+    Accept: req.headers.accept || '*/*',
+    'Accept-Encoding': 'identity',
+  }
+  if (req.headers.range) headers.Range = req.headers.range
+  if (req.headers['if-none-match']) headers['If-None-Match'] = req.headers['if-none-match']
+  if (req.headers['if-modified-since']) {
+    headers['If-Modified-Since'] = req.headers['if-modified-since']
+  }
+
+  const upstream = https.request({
+    host: cname,
+    servername: cname,
+    port: 443,
+    path: upstreamPath,
+    method: req.method,
+    headers,
+    timeout: 60000,
+  })
+
+  let closed = false
+  res.on('close', () => {
+    closed = true
+    if (!res.writableEnded) upstream.destroy()
+  })
+
+  upstream.on('response', (upstreamRes) => {
+    const status = upstreamRes.statusCode || 502
+    const headersOut = proxyResponseHeaders(upstreamRes)
+
+    if (/mpegurl|m3u8/i.test(headersOut['Content-Type'])) {
+      const chunks = []
+      upstreamRes.on('data', (chunk) => chunks.push(chunk))
+      upstreamRes.on('end', () => {
+        if (closed) return
+        let body = Buffer.concat(chunks).toString('utf8')
+        for (const mediaHost of MEDIA_HOSTS) {
+          body = body.split(`https://${mediaHost}`).join(mediaProxyBase(mediaHost))
+          body = body.split(`http://${mediaHost}`).join(mediaProxyBase(mediaHost))
+        }
+        const buffer = Buffer.from(body, 'utf8')
+        delete headersOut['content-length']
+        headersOut['Content-Length'] = String(buffer.length)
+        res.writeHead(status, headersOut)
+        res.end(req.method === 'HEAD' ? undefined : buffer)
+      })
+      upstreamRes.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(502, cors)
+          res.end()
+        }
+      })
+      return
+    }
+
+    res.writeHead(status, headersOut)
+    if (req.method === 'HEAD') {
+      upstreamRes.resume()
+      res.end()
+      return
+    }
+    upstreamRes.pipe(res)
+  })
+
+  upstream.on('timeout', () => upstream.destroy(new Error('media upstream timeout')))
+  upstream.on('error', (error) => {
+    if (res.headersSent) {
+      res.destroy(error)
+      return
+    }
+    res.writeHead(502, { ...cors, 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Media proxy error: ' + (error && error.message ? error.message : 'unknown'))
+  })
+  upstream.end()
+}
+
+function startMediaProxy() {
+  if (mediaProxy.server) return Promise.resolve(mediaProxy.port)
+  if (mediaProxy.starting) return mediaProxy.starting
+
+  mediaProxy.starting = new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      handleMediaProxy(req, res).catch((error) => {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' })
+        }
+        try {
+          res.end('Media proxy error')
+        } catch {}
+        console.error('[media-proxy]', error && error.message)
+      })
+    })
+
+    server.on('clientError', (_error, socket) => {
+      try {
+        socket.destroy()
+      } catch {}
+    })
+
+    server.on('error', (error) => {
+      console.error('[media-proxy] server error:', error && error.message)
+      mediaProxy.starting = null
+      resolve(0)
+    })
+
+    server.listen(0, '127.0.0.1', () => {
+      mediaProxy.port = server.address().port
+      mediaProxy.server = server
+      console.log('[media-proxy] listening on', mediaProxy.port)
+      resolve(mediaProxy.port)
+    })
+  })
+
+  return mediaProxy.starting
 }
 
 /* -------------------------------------------------------------------- окно */
@@ -4135,6 +4423,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null)
     installMediaCorsBypass()
+    await startMediaProxy()
 
     if (AUTH_PROBE) {
       const lines = []
