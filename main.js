@@ -1838,45 +1838,9 @@ async function buildMyWave(userId, force = false) {
     }
   }
 
-  // Если SoundCloud отдал мало похожих — добиваем популярным, чтобы волна не была пустой.
-  if (picked.length < 20) {
-    try {
-      const chart = await apiGet(
-        '/charts?kind=trending&genre=soundcloud:genres:all-music&limit=50',
-      )
-      for (const item of chart.collection || []) {
-        const track = mapTrack(item && item.track ? item.track : item)
-        if (!isPlayable(track)) continue
-        const key = String(track.id)
-        if (seen.has(key) || likedIds.has(key)) continue
-        seen.add(key)
-        picked.push(track)
-        if (picked.length >= WAVE_TARGET) break
-      }
-    } catch {}
-  }
-
   // SoundCloud отдаёт в related и Go+-треки: проверяем полные данные пачками
   // и оставляем только те, у которых есть обычный поток.
-  let playable = await filterPlayable(picked)
-
-  if (playable.length < 20) {
-    try {
-      const chart = await apiGet(
-        '/charts?kind=trending&genre=soundcloud:genres:all-music&limit=50',
-      )
-      const extra = (chart.collection || [])
-        .map((item) => mapTrack(item && item.track ? item.track : item))
-        .filter(
-          (track) =>
-            isPlayable(track) &&
-            !likedIds.has(String(track.id)) &&
-            !seen.has(String(track.id)),
-        )
-      const extraPlayable = await filterPlayable(extra)
-      playable = playable.concat(extraPlayable).slice(0, WAVE_TARGET)
-    } catch {}
-  }
+  const playable = await filterPlayable(picked)
 
   const data = {
     tracks: playable,
@@ -1913,7 +1877,7 @@ function parseBitrate(url) {
   return match ? Number(match[1]) : 160
 }
 
-async function getStream(trackId, quality = 'high') {
+async function getStream(trackId, quality = 'high', options = {}) {
   const track = await apiGet(`/tracks/${trackId}`)
   if (!track || !track.media) throw new Error('Трек недоступен')
 
@@ -1929,12 +1893,23 @@ async function getStream(trackId, quality = 'high') {
     all.length > 0 &&
     all.every((item) => /encrypted/i.test(String(item.format && item.format.protocol)))
 
+  const preferred =
+    options.protocol === 'hls' || options.protocol === 'progressive'
+      ? options.protocol
+      : ''
+
   const transcodings = all
     .map((item) => ({ item, score: scoreTranscoding(item) }))
     .filter((entry) => entry.score > 0)
+    .filter(
+      (entry) =>
+        !preferred || String(entry.item.format && entry.item.format.protocol) === preferred,
+    )
     .sort((a, b) => b.score - a.score)
 
   if (!transcodings.length) {
+    if (preferred === 'hls') throw new Error('HLS-поток для трека недоступен')
+    if (preferred === 'progressive') throw new Error('MP3-поток для трека недоступен')
     throw new Error(
       hasEncryptedOnly
         ? 'Трек доступен только в SoundCloud Go+'
@@ -2803,20 +2778,9 @@ ipcMain.handle('sc:wave', async (_event, options = {}) => {
   return buildMyWave(userId, Boolean(options.force))
 })
 
-ipcMain.handle('sc:charts', async (_event, options = {}) => {
-  const genre = String(options.genre || 'soundcloud:genres:all-music')
-  const kind = String(options.kind || 'trending')
-  const limit = Math.min(Math.max(Number(options.limit) || 24, 1), 50)
-  const data = await apiGet(
-    `/charts?kind=${encodeURIComponent(kind)}&genre=${encodeURIComponent(genre)}&limit=${limit}`,
-  )
-  const tracks = (data.collection || [])
-    .map((item) => mapTrack(item && item.track ? item.track : item))
-    .filter(Boolean)
-  return { tracks }
-})
-
-ipcMain.handle('sc:stream', async (_event, id) => getStream(id, getSettings().quality))
+ipcMain.handle('sc:stream', async (_event, id, options = {}) =>
+  getStream(id, getSettings().quality, options),
+)
 
 ipcMain.handle('lyrics:get', async (_event, options = {}) => {
   const title = String(options.title || '').trim()
@@ -3091,7 +3055,6 @@ async function runSelfTest() {
         theme: root.dataset.theme,
         compact: document.body.classList.contains('compact'),
         hidePromo: document.body.classList.contains('hide-promo'),
-        chartHidden: getComputedStyle(document.querySelector('#chartBlock')).display,
       }
     })()`)
     out('startup customize:', JSON.stringify(startupUi))
@@ -3314,14 +3277,17 @@ async function runSelfTest() {
     const playback = await win.webContents.executeJavaScript(`(async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
       const audio = document.querySelector('#audio')
-      document.querySelector('#q').value = 'phonk'
+      document.querySelector('#q').value = 'lofi'
       document.querySelector('#searchBtn').click()
-      await wait(3500)
-      const rows = Array.from(document.querySelectorAll('.row'))
+      for (let i = 0; i < 40; i++) {
+        if (document.querySelector('#results .search-tracks .row')) break
+        await wait(250)
+      }
+      const rows = Array.from(document.querySelectorAll('#results .search-tracks .row'))
       const result = { rows: rows.length, attempts: [] }
       for (let i = 0; i < Math.min(rows.length, 3); i++) {
         rows[i].click()
-        await wait(5000)
+        await wait(8000)
         result.attempts.push({
           index: i,
           paused: audio.paused,
@@ -3430,7 +3396,7 @@ async function runSelfTest() {
       await win.webContents.executeJavaScript(`document.querySelector('#homeBtn').click()`)
       await new Promise((resolve) => setTimeout(resolve, 1400))
       const homeState = await win.webContents.executeJavaScript(
-        `({ hero: document.querySelector('#hero').hidden, results: document.querySelector('#results').hidden, title: document.querySelector('#pageTitle').textContent, chartRows: document.querySelectorAll('.chart-row').length, recentCards: document.querySelectorAll('.card').length })`,
+        `({ hero: document.querySelector('#hero').hidden, results: document.querySelector('#results').hidden, title: document.querySelector('#pageTitle').textContent, recentCards: document.querySelectorAll('.card').length })`,
       )
       out('home state:', JSON.stringify(homeState))
       await saveShot('home')

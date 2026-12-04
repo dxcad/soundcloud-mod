@@ -21,9 +21,6 @@ const els = {
   recentBlock: $('#recentBlock'),
   recentGrid: $('#recentGrid'),
   clearRecent: $('#clearRecent'),
-  chartBlock: $('#chartBlock'),
-  chartList: $('#chartList'),
-  homeHint: $('#homeHint'),
 
   wave: $('#wave'),
   waveBase: $('#waveBase'),
@@ -360,7 +357,6 @@ const state = {
   queue: [],
   qi: -1,
   track: null,
-  chart: [],
   duration: 0,
   playing: false,
   volume: clamp(Number(localStorage.getItem('sc_volume') || 0.8), 0, 1),
@@ -460,7 +456,9 @@ let vizBass = 0
 let vizBlocked = false
 let vizCorsBlocked = false
 let lastStreamUrl = ''
-let corsFallbackDone = false
+let streamSession = null
+let streamWatchdog = 0
+const STREAM_LOAD_TIMEOUT = 5000
 
 /* ------------------------------------------------------------------ utils */
 
@@ -1358,61 +1356,6 @@ function renderRecent(list) {
 
   els.recentGrid.replaceChildren(fragment)
   els.recentBlock.hidden = false
-}
-
-async function loadCharts() {
-  try {
-    const result = await api.charts({ limit: 24 })
-    state.chart = (result && result.tracks) || []
-  } catch {
-    state.chart = []
-  }
-  renderCharts()
-}
-
-function renderCharts() {
-  const tracks = state.chart.slice(0, 10)
-  if (!tracks.length) {
-    els.chartBlock.hidden = true
-    els.homeHint.hidden = false
-    return
-  }
-
-  const fragment = document.createDocumentFragment()
-  tracks.forEach((track, index) => fragment.appendChild(makeChartRow(track, index)))
-  els.chartList.replaceChildren(fragment)
-  els.chartBlock.hidden = false
-  els.homeHint.hidden = true
-  markRows()
-}
-
-function makeChartRow(track, index) {
-  const row = document.createElement('div')
-  row.className = 'chart-row'
-  row.dataset.index = String(index)
-  row.dataset.id = String(track.id)
-
-  row.innerHTML =
-    `<span class="chart-rank">${index + 1}</span>` +
-    `<span class="row-cover">${track.artwork ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" />` : ''}</span>` +
-    `<span class="chart-main">` +
-    `<span class="row-title">${esc(track.title)}</span>` +
-    `<span class="row-sub">${track.userId ? `<button type="button" class="artist-link" data-user="${esc(track.userId)}">${esc(track.user)}</button>` : `<span>${esc(track.user)}</span>`}</span>` +
-    '</span>' +
-    `<span class="row-dur">${fmtTime(track.duration)}</span>` +
-    `<button class="rowplay" title="Слушать">${ICON.play}</button>`
-
-  row.querySelectorAll('img').forEach((img) => {
-    img.addEventListener('error', () => img.remove())
-  })
-
-  row.addEventListener('click', (event) => {
-    if (event.target.closest('.artist-link')) return
-    state.queue = state.chart.slice()
-    playIndex(index)
-  })
-
-  return row
 }
 
 /* ---------------------------------------------------------------- account */
@@ -3944,7 +3887,7 @@ function markRows() {
   const previousArtistProgress = activeArtistProgress
   const previousProfileWaves = activeProfileWaves
 
-  $$('.row, .chart-row, .artist-row, .pf-card').forEach((row) => {
+  $$('.row, .artist-row, .pf-card').forEach((row) => {
     const isCurrent = Boolean(currentId) && row.dataset.id === currentId
     if (row.classList.contains('playing') !== isCurrent) {
       row.classList.toggle('playing', isCurrent)
@@ -4108,7 +4051,10 @@ function playIndex(index, seekRatio) {
 
 function onPlayError(err) {
   if (!err || err.name === 'AbortError') return
-  if (lastStreamUrl && !corsFallbackDone && !hls && retryStreamWithoutCors()) return
+  if (streamSession) {
+    recoverPlayback(playToken, 'play')
+    return
+  }
   showToast('Воспроизведение: ' + (err.message || 'не удалось запустить'))
 }
 
@@ -4291,21 +4237,215 @@ function updateVizStatus() {
   }
 }
 
-function retryStreamWithoutCors() {
-  if (!lastStreamUrl || corsFallbackDone || hls) return false
-  corsFallbackDone = true
-  vizCorsBlocked = true
-  audio.crossOrigin = null
-  audio.removeAttribute('crossorigin')
-  audio.src = lastStreamUrl
-  audio.load()
-  audio.play().catch(() => {})
-  updateVizStatus()
-  return true
+function clearStreamWatchdog() {
+  if (!streamWatchdog) return
+  clearTimeout(streamWatchdog)
+  streamWatchdog = 0
+}
+
+function destroyHlsStream() {
+  if (!hls) return
+  try {
+    hls.destroy()
+  } catch {}
+  hls = null
+}
+
+function resetAudioSource() {
+  try {
+    audio.pause()
+  } catch {}
+  audio.removeAttribute('src')
+  try {
+    audio.load()
+  } catch {}
+  lastStreamUrl = ''
+}
+
+function armStreamWatchdog(token) {
+  clearStreamWatchdog()
+  streamWatchdog = setTimeout(() => {
+    streamWatchdog = 0
+    if (token !== playToken) return
+    if (!audio.paused && audio.readyState >= 2) return
+    recoverPlayback(token, 'timeout')
+  }, STREAM_LOAD_TIMEOUT)
+}
+
+function beginStreamSession(track) {
+  clearStreamWatchdog()
+  destroyHlsStream()
+  streamSession = {
+    track,
+    token: playToken,
+    protocol: '',
+    corsRetried: false,
+    hlsTried: false,
+    freshProgressiveTried: false,
+    freshHlsTried: false,
+    recovering: false,
+    done: false,
+  }
+  loadStreamAttempt(streamSession, {})
+}
+
+async function loadStreamAttempt(session, options) {
+  const token = session.token
+  if (token !== playToken || session !== streamSession || session.done) return
+
+  session.recovering = true
+  clearStreamWatchdog()
+  destroyHlsStream()
+  resetAudioSource()
+
+  try {
+    const stream = await api.stream(session.track.id, options)
+    if (token !== playToken || session !== streamSession || session.done) return
+
+    state.duration = stream.duration || session.track.duration || 0
+    els.dur.textContent = fmtTime(state.duration)
+    session.protocol = stream.protocol === 'hls' ? 'hls' : 'progressive'
+    session.recovering = false
+
+    if (session.protocol === 'hls') attachHlsStream(session, stream)
+    else attachProgressiveStream(session, stream)
+  } catch (err) {
+    if (token !== playToken || session !== streamSession || session.done) return
+    session.recovering = false
+
+    const message = String((err && err.message) || '')
+    if (/Go\+/i.test(message)) {
+      failPlayback(session, 'Трек доступен только в SoundCloud Go+')
+      return
+    }
+    if (/заблокирован правообладателем/i.test(message)) {
+      failPlayback(session, 'Трек заблокирован правообладателем')
+      return
+    }
+    if (/запретил стриминг/i.test(message)) {
+      failPlayback(session, 'Автор запретил стриминг этого трека')
+      return
+    }
+    if (/Нет доступных потоков/i.test(message)) {
+      failPlayback(session, 'Для этого трека нет доступного аудиопотока')
+      return
+    }
+
+    recoverPlayback(token, 'request')
+  }
+}
+
+function attachProgressiveStream(session, stream) {
+  lastStreamUrl = stream.url
+  if (vizCorsBlocked) {
+    audio.crossOrigin = null
+    audio.removeAttribute('crossorigin')
+  } else {
+    audio.crossOrigin = 'anonymous'
+  }
+  audio.src = stream.url
+  armStreamWatchdog(session.token)
+  audio.play().catch((err) => {
+    if (!err || err.name === 'AbortError') return
+    if (session.token !== playToken || session !== streamSession) return
+    recoverPlayback(session.token, 'play')
+  })
+}
+
+function attachHlsStream(session, stream) {
+  const Hls = window.Hls
+  if (!Hls || !Hls.isSupported()) throw new Error('HLS-поток не поддерживается')
+
+  audio.crossOrigin = 'anonymous'
+  const instance = new Hls({ enableWorker: true })
+  hls = instance
+
+  instance.on(Hls.Events.ERROR, (_event, data) => {
+    if (session.token !== playToken || session !== streamSession) return
+    if (!data || !data.fatal) return
+    recoverPlayback(session.token, 'hls')
+  })
+
+  instance.on(Hls.Events.MANIFEST_PARSED, () => {
+    if (session.token !== playToken || session !== streamSession) return
+    audio.play().catch((err) => {
+      if (!err || err.name === 'AbortError') return
+      recoverPlayback(session.token, 'play')
+    })
+  })
+
+  instance.loadSource(stream.url)
+  instance.attachMedia(audio)
+  armStreamWatchdog(session.token)
+}
+
+function failPlayback(session, message) {
+  session.done = true
+  if (streamSession === session) streamSession = null
+  clearStreamWatchdog()
+  destroyHlsStream()
+  resetAudioSource()
+  state.playing = false
+  els.play.innerHTML = ICON.play
+  markRows()
+  syncRpc()
+  showToast(message || 'Не удалось запустить трек. Попробуй другой или повтори позже.')
+}
+
+function recoverPlayback(token, reason) {
+  if (token !== playToken) return
+  const session = streamSession
+  if (!session || session.done || session.recovering) return
+
+  session.recovering = true
+  clearStreamWatchdog()
+
+  // Иногда поток ломается только из-за CORS — пробуем тот же URL без crossorigin.
+  if (
+    (reason === 'media' || reason === 'play') &&
+    session.protocol === 'progressive' &&
+    lastStreamUrl &&
+    !session.corsRetried
+  ) {
+    session.corsRetried = true
+    vizCorsBlocked = true
+    audio.crossOrigin = null
+    audio.removeAttribute('crossorigin')
+    audio.src = lastStreamUrl
+    audio.load()
+    armStreamWatchdog(token)
+    audio.play().catch((err) => {
+      if (!err || err.name === 'AbortError') return
+      recoverPlayback(token, 'play')
+    })
+    session.recovering = false
+    updateVizStatus()
+    return
+  }
+
+  let next = null
+  if (session.protocol !== 'hls' && !session.hlsTried) {
+    session.hlsTried = true
+    next = { protocol: 'hls' }
+  } else if (!session.freshProgressiveTried) {
+    session.freshProgressiveTried = true
+    next = { protocol: 'progressive' }
+  } else if (!session.freshHlsTried) {
+    session.freshHlsTried = true
+    next = { protocol: 'hls' }
+  }
+
+  if (!next) {
+    failPlayback(session)
+    return
+  }
+
+  session.recovering = false
+  loadStreamAttempt(session, next)
 }
 
 async function startTrack(track) {
-  const token = ++playToken
+  ++playToken
   if (customizer.visualizer !== 'off') primeVisualizer()
 
   state.track = track
@@ -4324,57 +4464,11 @@ async function startTrack(track) {
   syncLikeStatus(track)
   syncRpc()
 
-  if (hls) {
-    try {
-      hls.destroy()
-    } catch {}
-    hls = null
-  }
-  audio.pause()
-  audio.removeAttribute('src')
-  audio.load()
+  destroyHlsStream()
+  resetAudioSource()
   els.play.innerHTML = ICON.play
 
-  lastStreamUrl = ''
-  corsFallbackDone = false
-
-  try {
-    const stream = await api.stream(track.id)
-    if (token !== playToken) return
-
-    state.duration = stream.duration || track.duration || 0
-    els.dur.textContent = fmtTime(state.duration)
-
-    if (stream.protocol === 'hls') {
-      const Hls = window.Hls
-      if (!Hls || !Hls.isSupported()) throw new Error('HLS-поток не поддерживается')
-
-      audio.crossOrigin = 'anonymous'
-      hls = new Hls({ enableWorker: true })
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data && data.fatal) showToast('Ошибка HLS-потока')
-      })
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (token === playToken) audio.play().catch(onPlayError)
-      })
-      hls.loadSource(stream.url)
-      hls.attachMedia(audio)
-    } else {
-      lastStreamUrl = stream.url
-      if (vizCorsBlocked) {
-        audio.crossOrigin = null
-        audio.removeAttribute('crossorigin')
-      } else {
-        audio.crossOrigin = 'anonymous'
-      }
-      audio.src = stream.url
-      await audio.play().catch(onPlayError)
-    }
-  } catch (err) {
-    if (token === playToken) {
-      showToast(err && err.message ? err.message : 'Не удалось воспроизвести трек')
-    }
-  }
+  beginStreamSession(track)
 }
 
 function renderNowPlaying(track) {
@@ -4403,6 +4497,10 @@ function togglePlay() {
     return
   }
   if (audio.paused) {
+    if (!streamSession && !lastStreamUrl && state.track) {
+      startTrack(state.track)
+      return
+    }
     if (customizer.visualizer !== 'off') primeVisualizer()
     audio.play().catch(onPlayError)
   } else {
@@ -5853,6 +5951,7 @@ function wireAudio() {
   })
 
   audio.addEventListener('pause', () => {
+    clearStreamWatchdog()
     state.playing = false
     els.play.innerHTML = ICON.play
     markRows()
@@ -5861,10 +5960,15 @@ function wireAudio() {
     updateVizStatus()
   })
 
+  audio.addEventListener('playing', () => {
+    clearStreamWatchdog()
+    if (streamSession) streamSession.recovering = false
+  })
+
   audio.addEventListener('error', () => {
-    if (!audio.error || !lastStreamUrl || hls) return
-    if (audio.currentSrc && audio.currentSrc !== lastStreamUrl) return
-    retryStreamWithoutCors()
+    if (!audio.error || hls || !streamSession) return
+    if (lastStreamUrl && audio.currentSrc && audio.currentSrc !== lastStreamUrl) return
+    recoverPlayback(playToken, 'media')
   })
 
   audio.addEventListener('timeupdate', () => {
@@ -6140,7 +6244,6 @@ function init() {
   applyCustomizer()
   applyAppearance()
   renderRecent()
-  loadCharts()
   markRows()
   els.dur.textContent = '0:00'
   selectSection('appearance')
