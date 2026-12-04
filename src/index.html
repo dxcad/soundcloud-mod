@@ -654,13 +654,22 @@
 
             <section class="set-section" data-section="discord">
               <h3>Rich Presence</h3>
+
+              <div class="set-row">
+                <div class="label">
+                  <b>Показывать активность в Discord</b>
+                  <span>Текущий трек в вашем профиле Discord</span>
+                </div>
+                <button class="switch" role="switch" aria-checked="true" data-setting="discordEnabled"></button>
+              </div>
+
               <div class="field">
-                <label for="cfgAppId">Discord Application ID</label>
-                <input id="cfgAppId" placeholder="1234567890123456789" spellcheck="false" />
+                <label for="cfgAppId">Свой Discord Application ID (необязательно)</label>
+                <input id="cfgAppId" placeholder="Оставь пустым — будет ID мода" spellcheck="false" />
               </div>
               <div class="field">
-                <label for="cfgAsset">Имя ассета с картинкой (необязательно)</label>
-                <input id="cfgAsset" placeholder="например, soundcloud" spellcheck="false" />
+                <label for="cfgAsset">Запасная иконка: имя ассета (необязательно)</label>
+                <input id="cfgAsset" placeholder="если пусто — иконка мода с GitHub" spellcheck="false" />
               </div>
 
               <div class="set-row">
@@ -676,16 +685,16 @@
               <div class="set-row">
                 <div class="label">
                   <b>Показывать прогресс</b>
-                  <span>Полоса времени трека в профиле</span>
+                  <span>Живая полоса времени трека</span>
                 </div>
-                <button class="switch" role="switch" aria-checked="false" data-setting="discordShowProgress"></button>
+                <button class="switch" role="switch" aria-checked="true" data-setting="discordShowProgress"></button>
               </div>
               <div class="set-row">
                 <div class="label">
-                  <b>Кнопка «Открыть в SoundCloud»</b>
-                  <span>Ссылка на трек прямо в статусе</span>
+                  <b>Кнопки в статусе</b>
+                  <span>«Слушать трек» и «Скачать SoundCloud Mod»</span>
                 </div>
-                <button class="switch" role="switch" aria-checked="false" data-setting="discordShowButtons"></button>
+                <button class="switch" role="switch" aria-checked="true" data-setting="discordShowButtons"></button>
               </div>
 
               <div class="status-box">

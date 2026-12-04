@@ -2,8 +2,13 @@
 
 /**
  * Минимальный клиент Discord Rich Presence (IPC, локальный named pipe).
- * Без внешних зависимостей. Умеет переподключаться, если Discord
- * перезапустили или он был закрыт на момент старта приложения.
+ * Без внешних зависимостей.
+ *
+ * - сам подключается при старте;
+ * - если Discord не запущен или был перезапущен, watchdog пробует снова
+ *   каждые 15 секунд;
+ * - умеет ставить, обновлять и очищать активность;
+ * - при выходе из приложения отправляет clearActivity.
  */
 
 const net = require('node:net')
@@ -15,7 +20,8 @@ const OP_PING = 3
 const OP_PONG = 4
 
 const RATE_LIMIT_MS = 4000
-const RETRY_MS = 15000
+const RECONNECT_MS = 15000
+const HANDSHAKE_TIMEOUT_MS = 10000
 
 class DiscordRPC {
   constructor({ clientId, onState = () => {} } = {}) {
@@ -24,11 +30,13 @@ class DiscordRPC {
     this.sock = null
     this.buffer = Buffer.alloc(0)
     this.connected = false
+    this.connecting = false
     this.nonce = 0
     this.activity = null
     this.lastSent = 0
     this.flushTimer = null
-    this.retryTimer = null
+    this.watchdogTimer = null
+    this.handshakeTimer = null
     this.stopped = true
     this.pipeIndex = 0
   }
@@ -39,21 +47,101 @@ class DiscordRPC {
       return
     }
     this.stopped = false
+    this.startWatchdog()
     this.connect(0)
+  }
+
+  startWatchdog() {
+    if (this.watchdogTimer) return
+    this.watchdogTimer = setInterval(() => {
+      if (this.stopped || this.connected || this.connecting) return
+      try {
+        this.connect(0)
+      } catch (err) {
+        this.onState({
+          connected: false,
+          error: (err && err.message) || 'reconnect failed',
+        })
+      }
+    }, RECONNECT_MS)
+    if (this.watchdogTimer.unref) this.watchdogTimer.unref()
   }
 
   stop() {
     this.stopped = true
-    clearTimeout(this.retryTimer)
+    clearInterval(this.watchdogTimer)
+    this.watchdogTimer = null
     clearTimeout(this.flushTimer)
-    this.retryTimer = null
     this.flushTimer = null
+    clearTimeout(this.handshakeTimer)
+    this.handshakeTimer = null
     this.destroySocket()
     this.onState({ connected: false })
   }
 
+  /**
+   * Отправляет пустую активность и аккуратно закрывает соединение.
+   * callback вызывается в любом случае (после flush или по таймауту).
+   */
+  clearAndStop(callback) {
+    this.stopped = true
+    clearInterval(this.watchdogTimer)
+    this.watchdogTimer = null
+    clearTimeout(this.flushTimer)
+    this.flushTimer = null
+    clearTimeout(this.handshakeTimer)
+    this.handshakeTimer = null
+
+    const done = () => {
+      this.connected = false
+      this.connecting = false
+      this.sock = null
+      this.buffer = Buffer.alloc(0)
+      this.onState({ connected: false })
+      if (typeof callback === 'function') callback()
+    }
+
+    if (!this.sock || !this.connected) {
+      this.destroySocket()
+      done()
+      return
+    }
+
+    const sock = this.sock
+    this.sock = null
+    this.connected = false
+    this.connecting = false
+
+    this.sendFrame(sock, OP_FRAME, {
+      cmd: 'SET_ACTIVITY',
+      args: { pid: process.pid, activity: null },
+      nonce: String(++this.nonce),
+    })
+
+    let finished = false
+    let timer = null
+    const finish = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      try {
+        sock.destroy()
+      } catch {}
+      done()
+    }
+    timer = setTimeout(finish, 300)
+    try {
+      sock.end(finish)
+    } catch {
+      finish()
+    }
+  }
+
   destroySocket() {
     this.connected = false
+    this.connecting = false
+    clearTimeout(this.handshakeTimer)
+    this.handshakeTimer = null
     if (this.sock) {
       try {
         this.sock.removeAllListeners()
@@ -65,20 +153,35 @@ class DiscordRPC {
   }
 
   connect(index) {
-    if (this.stopped || !this.clientId) return
+    if (this.stopped || !this.clientId || this.connected || this.connecting) return
+    this.connecting = true
+    clearTimeout(this.handshakeTimer)
+    this.handshakeTimer = null
 
     const pipe = `\\\\.\\pipe\\discord-ipc-${index}`
-    const sock = net.createConnection(pipe)
-    let settled = false
+    let sock
+    try {
+      sock = net.createConnection(pipe)
+    } catch {
+      this.connecting = false
+      this.tryNextPipe(index)
+      return
+    }
 
-    sock.on('error', () => {
+    let settled = false
+    const fail = () => {
       if (settled) return
       settled = true
-      try { sock.destroy() } catch {}
-      if (index < 9) this.connect(index + 1)
-      else this.scheduleRetry()
-    })
+      this.connecting = false
+      clearTimeout(this.handshakeTimer)
+      this.handshakeTimer = null
+      try {
+        sock.destroy()
+      } catch {}
+      this.tryNextPipe(index)
+    }
 
+    sock.on('error', fail)
     sock.on('connect', () => {
       if (settled) return
       settled = true
@@ -88,22 +191,27 @@ class DiscordRPC {
       sock.on('data', (chunk) => this.onData(chunk))
       sock.on('close', () => this.onClose())
       sock.on('end', () => this.onClose())
+
+      this.handshakeTimer = setTimeout(() => {
+        if (this.connected || this.stopped) return
+        this.onState({ connected: false, error: 'Discord не ответил на подключение' })
+        this.destroySocket()
+      }, HANDSHAKE_TIMEOUT_MS)
+
       this.send(OP_HANDSHAKE, { v: 1, client_id: this.clientId })
     })
   }
 
-  scheduleRetry() {
+  tryNextPipe(index) {
     if (this.stopped) return
-    clearTimeout(this.retryTimer)
-    this.retryTimer = setTimeout(() => this.connect(0), RETRY_MS)
+    if (index < 9) this.connect(index + 1)
+    // Если все pipe заняты/недоступны, ждём watchdog (каждые 15 секунд).
   }
 
   onClose() {
     if (this.stopped) return
-    this.connected = false
     this.destroySocket()
     this.onState({ connected: false })
-    this.scheduleRetry()
   }
 
   onData(chunk) {
@@ -138,7 +246,10 @@ class DiscordRPC {
     if (!payload) return
 
     if (payload.cmd === 'DISPATCH' && payload.evt === 'READY') {
+      clearTimeout(this.handshakeTimer)
+      this.handshakeTimer = null
       this.connected = true
+      this.connecting = false
       this.onState({
         connected: true,
         user: payload.data && payload.data.user && payload.data.user.username,
@@ -152,7 +263,7 @@ class DiscordRPC {
         const msg = (payload.data && payload.data.message) || 'Discord отклонил активность'
         // Соединение живое — сообщаем об ошибке, но не считаем RPC отключённым.
         this.onState({ connected: this.connected, error: msg })
-        // Если Discord не принял assets (например, картинки нет в приложении),
+        // Если Discord не принял assets (например, картинка недоступна),
         // повторяем без assets, чтобы активность всё равно отображалась.
         if (this.activity && this.activity.assets) {
           const activity = { ...this.activity }
@@ -168,14 +279,19 @@ class DiscordRPC {
     // Ошибка хендшейка: { code, message }
     if (typeof payload.code === 'number' && payload.message) {
       this.connected = false
+      this.connecting = false
       const invalidId = payload.code === 4000
       this.onState({
         connected: false,
         error: invalidId ? 'Неверный Discord Application ID' : String(payload.message),
       })
-      // с неверным Application ID переподключаться бессмысленно
       if (invalidId) {
+        // С неверным Application ID переподключаться бессмысленно.
         this.stopped = true
+        clearInterval(this.watchdogTimer)
+        this.watchdogTimer = null
+        this.destroySocket()
+      } else {
         this.destroySocket()
       }
       return
@@ -189,8 +305,8 @@ class DiscordRPC {
     }
   }
 
-  send(op, payload) {
-    if (!this.sock) return
+  sendFrame(sock, op, payload) {
+    if (!sock) return
     let body
     try {
       body = Buffer.from(JSON.stringify(payload), 'utf8')
@@ -201,8 +317,12 @@ class DiscordRPC {
     header.writeInt32LE(op, 0)
     header.writeInt32LE(body.length, 4)
     try {
-      this.sock.write(Buffer.concat([header, body]))
+      sock.write(Buffer.concat([header, body]))
     } catch {}
+  }
+
+  send(op, payload) {
+    this.sendFrame(this.sock, op, payload)
   }
 
   setActivity(activity) {

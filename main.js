@@ -10,6 +10,14 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 const API = 'https://api-v2.soundcloud.com'
 
+// Discord Rich Presence: публичный Application ID мода.
+// Пользователю не нужно ничего настраивать — этот ID используется,
+// если в настройках не указан свой.
+const DEFAULT_DISCORD_CLIENT_ID = '1577410017030701116'
+const MOD_GITHUB_URL = 'https://github.com/dxcad/soundcloud-mod'
+const MOD_ICON_URL =
+  'https://raw.githubusercontent.com/dxcad/soundcloud-mod/main/assets/icon.png'
+
 // Проверка обновлений через GitHub Releases.
 // В релизной сборке проверяем автоматически при запуске, в dev — только
 // с SC_UPDATE_CHECK=1 (удобно для тестов).
@@ -91,6 +99,7 @@ const SETTINGS_DEFAULTS = {
   repeat: false,
   seekStep: 5,
   quality: 'high',
+  discordEnabled: true,
   discordType: 'listening',
   discordShowProgress: true,
   discordShowButtons: true,
@@ -126,6 +135,7 @@ let tray = null
 let quitting = false
 let autostartApplied = null
 let lastActivityPayload = null
+let rpcShutdownStarted = false
 let boundsTimer = null
 let waveCache = null
 
@@ -181,6 +191,7 @@ function sanitizeSettings(patch = {}) {
     'launchAtLogin',
     'autoplayNext',
     'repeat',
+    'discordEnabled',
     'discordShowProgress',
     'discordShowButtons',
   ]
@@ -1984,34 +1995,57 @@ function truncate(value, limit = 128) {
   return text.length > limit ? text.slice(0, limit - 1) + '…' : text
 }
 
+function discordButton(label, url) {
+  const text = truncate(label, 32)
+  const href = String(url || '').trim()
+  if (!text || !/^https?:\/\//i.test(href)) return null
+  return { label: text, url: href }
+}
+
 function buildActivity(payload) {
   if (!payload || !payload.title) return null
 
   const settings = getSettings()
+  if (!settings.discordEnabled) return null
+
   const now = Date.now()
   const duration = Number(payload.duration) || 0
   const position = Math.max(0, Math.min(Number(payload.position) || 0, duration || Infinity))
+  const artist = String(payload.artist || '').trim()
+  const paused = !payload.playing
 
+  const stateText = artist ? `by ${artist}` : 'SoundCloud'
   const activity = {
     type: settings.discordType === 'playing' ? 0 : 2, // 2 = «Слушает», 0 = «Играет»
     details: truncate(payload.title, 128),
-    state: truncate(payload.artist ? `by ${payload.artist}` : 'SoundCloud', 128),
+    state: truncate(paused ? `${stateText} • На паузе` : stateText, 128),
     instance: false,
   }
 
-  if (config.largeImageKey) {
-    // Discord отклоняет пустые строки в assets (ошибка 4000),
-    // поэтому large_text не отправляем вовсе — только картинку.
-    activity.assets = { large_image: config.largeImageKey }
+  const artwork = String(payload.artwork || '').trim()
+  const fallbackAsset = String(config.largeImageKey || '').trim()
+  const largeImage = /^https?:\/\//i.test(artwork)
+    ? artwork
+    : fallbackAsset || MOD_ICON_URL
+  if (largeImage) {
+    activity.assets = {
+      large_image: largeImage,
+      large_text: 'SoundCloud Mod',
+    }
   }
 
-  if (payload.playing && settings.discordShowProgress) {
+  if (!paused && settings.discordShowProgress) {
     const start = Math.round(now - position)
     activity.timestamps = duration ? { start, end: Math.round(start + duration) } : { start }
   }
 
-  if (settings.discordShowButtons && payload.permalink && /^https?:\/\//i.test(payload.permalink)) {
-    activity.buttons = [{ label: 'Открыть в SoundCloud', url: payload.permalink }]
+  if (settings.discordShowButtons) {
+    const buttons = []
+    const trackButton = discordButton('Слушать трек', payload.permalink)
+    if (trackButton) buttons.push(trackButton)
+    const modButton = discordButton('Скачать SoundCloud Mod', MOD_GITHUB_URL)
+    if (modButton) buttons.push(modButton)
+    if (buttons.length) activity.buttons = buttons
   }
 
   return activity
@@ -2024,16 +2058,25 @@ function sendRpcState(state) {
   if (win && !win.isDestroyed()) win.webContents.send('rpc:state', state)
 }
 
+function effectiveDiscordAppId() {
+  return String(config.discordAppId || DEFAULT_DISCORD_CLIENT_ID).trim()
+}
+
 function initRpc() {
   if (rpc) {
     rpc.stop()
     rpc = null
   }
-  if (!config.discordAppId) {
+  if (!getSettings().discordEnabled) {
+    sendRpcState({ connected: false, reason: 'disabled' })
+    return
+  }
+  const clientId = effectiveDiscordAppId()
+  if (!clientId) {
     sendRpcState({ connected: false, reason: 'no-app-id' })
     return
   }
-  rpc = new DiscordRPC({ clientId: config.discordAppId, onState: sendRpcState })
+  rpc = new DiscordRPC({ clientId, onState: sendRpcState })
   rpc.start()
   // приложение могло успеть отправить статус до подключения
   if (lastActivityPayload) rpc.setActivity(buildActivity(lastActivityPayload))
@@ -2229,6 +2272,15 @@ function applySettings(settings) {
   if (settings.closeToTray || settings.startMinimized) ensureTray()
   else destroyTray()
   applyAutostart(settings.launchAtLogin)
+  if (!settings.discordEnabled) {
+    if (rpc) {
+      rpc.clearActivity()
+      rpc.stop()
+      rpc = null
+    }
+    sendRpcState({ connected: false, reason: 'disabled' })
+    return
+  }
   if (rpc && lastActivityPayload) rpc.setActivity(buildActivity(lastActivityPayload))
 }
 
@@ -2782,7 +2834,12 @@ ipcMain.handle('sc:client-id', async () => {
 
 ipcMain.handle('rpc:update', (_event, payload) => {
   lastActivityPayload = payload
-  if (rpc) rpc.setActivity(buildActivity(payload))
+  if (!getSettings().discordEnabled) return { ok: false, disabled: true }
+  const activity = buildActivity(payload)
+  if (process.env.SC_RPC_DEBUG === '1') {
+    console.log('[rpc-activity]', JSON.stringify(activity))
+  }
+  if (rpc) rpc.setActivity(activity)
   return { ok: Boolean(rpc && rpc.connected) }
 })
 
@@ -2792,10 +2849,16 @@ ipcMain.handle('rpc:clear', () => {
   return { ok: true }
 })
 
-ipcMain.handle('rpc:status', () => ({
-  connected: Boolean(rpc && rpc.connected),
-  reason: config.discordAppId ? undefined : 'no-app-id',
-}))
+ipcMain.handle('rpc:status', () => {
+  if (!getSettings().discordEnabled) return { connected: false, reason: 'disabled' }
+  const appId = effectiveDiscordAppId()
+  return {
+    connected: Boolean(rpc && rpc.connected),
+    reason: appId ? undefined : 'no-app-id',
+    appId,
+    usingDefault: !config.discordAppId,
+  }
+})
 
 ipcMain.handle('rpc:reconnect', () => {
   initRpc()
@@ -2806,7 +2869,14 @@ function settingsPayload() {
   const settings = getSettings()
   return {
     settings,
-    discord: { appId: config.discordAppId, asset: config.largeImageKey },
+    discord: {
+      appId: config.discordAppId || '',
+      asset: config.largeImageKey || '',
+      defaultAppId: DEFAULT_DISCORD_CLIENT_ID,
+      usingDefault: !config.discordAppId,
+      enabled: getSettings().discordEnabled,
+      modUrl: MOD_GITHUB_URL,
+    },
     soundcloud: {
       manualClientId: config.clientId || '',
       activeClientId: clientIdCache ? clientIdCache.slice(0, 6) + '…' : '',
@@ -2827,6 +2897,8 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
   const patch = payload && payload.settings ? payload.settings : {}
   const discord = payload && payload.discord
   const soundcloud = payload && payload.soundcloud
+  const beforeSettings = getSettings()
+  let appIdChanged = false
 
   if (discord) {
     const before = config.discordAppId
@@ -2834,7 +2906,7 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
       discordAppId: String(discord.appId == null ? config.discordAppId : discord.appId).trim(),
       largeImageKey: String(discord.asset == null ? config.largeImageKey : discord.asset).trim(),
     })
-    if (config.discordAppId !== before) initRpc()
+    appIdChanged = config.discordAppId !== before
   }
 
   if (soundcloud && typeof soundcloud.clientId === 'string') {
@@ -2851,12 +2923,18 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
     applySettings(settings)
   }
 
+  const afterSettings = getSettings()
+  if (appIdChanged || afterSettings.discordEnabled !== beforeSettings.discordEnabled) {
+    initRpc()
+  }
+
   return settingsPayload()
 })
 
 ipcMain.handle('settings:reset', () => {
   saveConfig({ settings: { ...SETTINGS_DEFAULTS } })
   applySettings(getSettings())
+  initRpc()
   return settingsPayload()
 })
 
@@ -3359,7 +3437,16 @@ async function runSelfTest() {
       out('main screenshots saved: search, home')
     }
 
-    out('rpc:', config.discordAppId ? (rpc && rpc.connected ? 'connected' : 'not connected') : 'no app id')
+    out(
+      'rpc:',
+      !getSettings().discordEnabled
+        ? 'disabled'
+        : effectiveDiscordAppId()
+          ? rpc && rpc.connected
+            ? 'connected'
+            : 'not connected'
+          : 'no app id',
+    )
     out('rpc state:', JSON.stringify(lastRpcState))
     try {
       const appearanceUi = await win.webContents.executeJavaScript(`(() => {
@@ -4065,11 +4152,21 @@ if (!gotLock) {
     if (process.platform !== 'darwin') app.quit()
   })
 
-  app.on('before-quit', () => {
+  app.on('before-quit', (event) => {
     quitting = true
     clearTimeout(boundsTimer)
     saveWindowBounds()
     closeWriteWindow()
-    if (rpc) rpc.stop()
+    if (rpc && !rpcShutdownStarted) {
+      rpcShutdownStarted = true
+      event.preventDefault()
+      const current = rpc
+      rpc = null
+      try {
+        current.clearAndStop(() => app.quit())
+      } catch {
+        app.quit()
+      }
+    }
   })
 }

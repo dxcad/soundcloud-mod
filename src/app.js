@@ -222,6 +222,7 @@ const SETTINGS_DEFAULTS = {
   repeat: false,
   seekStep: 5,
   quality: 'high',
+  discordEnabled: true,
   discordType: 'listening',
   discordShowProgress: true,
   discordShowButtons: true,
@@ -5135,7 +5136,7 @@ function wireLyrics() {
 /* ------------------------------------------------------------------- rpc */
 
 function syncRpc() {
-  if (!state.track) {
+  if (!state.settings.discordEnabled || !state.track) {
     api.rpcClear().catch(() => {})
     return
   }
@@ -5143,6 +5144,7 @@ function syncRpc() {
     .rpcUpdate({
       title: state.track.title,
       artist: state.track.user,
+      artwork: state.track.artwork,
       permalink: state.track.permalink,
       duration: Math.round(state.duration || 0),
       position: Math.round((audio.currentTime || 0) * 1000),
@@ -5449,7 +5451,12 @@ function applyPayload(payload) {
   state.settings = { ...SETTINGS_DEFAULTS, ...(payload.settings || {}) }
 
   if (payload.discord) {
-    if (document.activeElement !== els.cfgAppId) els.cfgAppId.value = payload.discord.appId || ''
+    if (document.activeElement !== els.cfgAppId) {
+      els.cfgAppId.value = payload.discord.appId || ''
+      els.cfgAppId.placeholder = payload.discord.defaultAppId
+        ? `По умолчанию: ${payload.discord.defaultAppId}`
+        : 'Оставь пустым — будет ID мода'
+    }
     if (document.activeElement !== els.cfgAsset) els.cfgAsset.value = payload.discord.asset || ''
   }
   if (payload.soundcloud) {
@@ -5490,6 +5497,10 @@ async function saveSettings(patch, options = {}) {
     const payload = await api.settingsSet({ settings: patch })
     state.settings = { ...SETTINGS_DEFAULTS, ...(payload.settings || {}) }
     applySettingsToUi()
+    if (Object.keys(patch).some((key) => key.startsWith('discord'))) {
+      syncRpc()
+      setTimeout(refreshDiscordStatus, 500)
+    }
   } catch {
     showToast('Не удалось сохранить настройку')
   }
@@ -5507,6 +5518,7 @@ async function saveTextFields() {
       soundcloud: { clientId: els.cfgClientId.value.trim() },
     })
     applyPayload(payload)
+    refreshDiscordStatus()
   } catch {
     showToast('Не удалось сохранить настройки')
   }
@@ -5549,13 +5561,24 @@ async function refreshSettings() {
 async function refreshDiscordStatus() {
   try {
     const status = await api.rpcStatus()
+    const enabled = state.settings.discordEnabled !== false
     const connected = Boolean(status && status.connected)
+    const error = state.rpc && state.rpc.error
     els.discordDot.classList.toggle('on', connected)
-    els.discordDot.classList.toggle('err', !connected && Boolean(status && status.reason))
+    els.discordDot.classList.toggle(
+      'err',
+      !connected &&
+        (Boolean(error) || Boolean(status && status.reason && status.reason !== 'disabled')),
+    )
+    if (els.discordReconnect) els.discordReconnect.disabled = !enabled
 
-    if (connected) {
+    if (!enabled || (status && status.reason === 'disabled')) {
+      els.discordStatus.textContent = 'Активность выключена'
+    } else if (connected) {
       els.discordStatus.textContent =
         'Подключено' + (state.rpc && state.rpc.user ? ` как ${state.rpc.user}` : '')
+    } else if (error) {
+      els.discordStatus.textContent = error
     } else if (status && status.reason === 'no-app-id') {
       els.discordStatus.textContent = 'Нужен Discord Application ID'
     } else {
@@ -5744,6 +5767,10 @@ function wireSettings() {
   })
 
   els.discordReconnect.addEventListener('click', async () => {
+    if (!state.settings.discordEnabled) {
+      showToast('Сначала включи активность в Discord')
+      return
+    }
     els.discordReconnect.disabled = true
     try {
       await saveTextFields()
@@ -6056,6 +6083,7 @@ function buildChips() {
 
 function applyRpcState(rpcState) {
   state.rpc = rpcState || null
+  if (rpcState && rpcState.connected) syncRpc()
   if (state.settingsOpen) refreshDiscordStatus()
 }
 
