@@ -399,6 +399,9 @@ const state = {
   libraryPlaylistsLoaded: false,
   libraryPlaylistsLoading: false,
   libraryPlaylistsError: '',
+  libraryPlaylistsAt: 0,
+  likedPlaylistIds: new Set(),
+  playlistLikesAt: 0,
   wave: [],
   waveAt: 0,
   waveSeeds: [],
@@ -1747,6 +1750,74 @@ function writeLikesCache() {
   } catch {}
 }
 
+const PLAYLIST_LIKES_KEY = 'sc_playlist_likes'
+const PLAYLIST_LIKES_TTL = 60 * 1000
+const playlistLikeCheckedAt = new Map()
+const playlistLikeBusy = new Set()
+let playlistLikesSaveTimer = null
+
+function readPlaylistLikesCache() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(PLAYLIST_LIKES_KEY) || 'null')
+    if (!cached || !Array.isArray(cached.ids)) return null
+    return {
+      userId: cached.userId,
+      at: Number(cached.at) || 0,
+      ids: cached.ids.map((id) => String(id)).filter(Boolean),
+      playlists: Array.isArray(cached.playlists)
+        ? cached.playlists
+            .filter((playlist) => playlist && playlist.id)
+            .map((playlist) => ({ ...playlist, liked: true }))
+            .slice(0, 60)
+        : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+function writePlaylistLikesCache() {
+  try {
+    if (!state.account || !state.account.id) {
+      localStorage.removeItem(PLAYLIST_LIKES_KEY)
+      return
+    }
+    localStorage.setItem(
+      PLAYLIST_LIKES_KEY,
+      JSON.stringify({
+        userId: state.account.id,
+        at: state.playlistLikesAt,
+        ids: Array.from(state.likedPlaylistIds),
+        playlists: state.libraryLikedPlaylists.slice(0, 60),
+      }),
+    )
+  } catch {}
+}
+
+function schedulePlaylistLikesCacheWrite() {
+  clearTimeout(playlistLikesSaveTimer)
+  playlistLikesSaveTimer = setTimeout(() => {
+    playlistLikesSaveTimer = null
+    writePlaylistLikesCache()
+  }, 180)
+}
+
+function resetPlaylistLikeState() {
+  state.likedPlaylistIds = new Set()
+  state.playlistLikesAt = 0
+  playlistLikeCheckedAt.clear()
+  playlistLikeBusy.clear()
+  clearTimeout(playlistLikesSaveTimer)
+  playlistLikesSaveTimer = null
+  try {
+    localStorage.removeItem(PLAYLIST_LIKES_KEY)
+  } catch {}
+}
+
+function isPlaylistLiked(playlistId) {
+  return state.likedPlaylistIds.has(String(playlistId || ''))
+}
+
 function setTabs() {
   els.navHome.classList.toggle('active', state.view === 'home')
   els.navWave.classList.toggle('active', state.view === 'wave')
@@ -1883,6 +1954,7 @@ async function loginAccount() {
     renderAccountPanel()
     showToast('Вход выполнен: @' + ((state.account && state.account.username) || ''))
     syncLikeStatus(state.track)
+    syncVisiblePlaylistLikes()
     syncLikes({ force: true, silent: true })
   } catch (err) {
     showToast(errorText(err, 'Не удалось войти в SoundCloud'))
@@ -1898,6 +1970,7 @@ async function logoutAuth() {
     renderAccountChip()
     renderAccountPanel()
     setLikeUi(false, false)
+    syncVisiblePlaylistLikes()
     if (state.view === 'likes') showLikes({ keepScroll: true })
     showToast('Выход из SoundCloud выполнен')
   } catch {
@@ -1923,6 +1996,7 @@ async function connectAccount() {
     clearWave()
     renderAccountChip()
     syncLikeStatus(state.track)
+    syncVisiblePlaylistLikes()
     showToast('Аккаунт @' + account.username + ' подключён')
     closeAccount()
     showLikes()
@@ -1951,6 +2025,7 @@ async function disconnectAccount() {
   clearWave()
   renderAccountChip()
   setLikeUi(false, false)
+  syncVisiblePlaylistLikes()
   closeAccount()
   if (state.view === 'likes') showLikes()
   else if (state.view === 'wave') showWave()
@@ -2009,6 +2084,8 @@ function resetLibraryCaches() {
   state.libraryPlaylistsLoaded = false
   state.libraryPlaylistsLoading = false
   state.libraryPlaylistsError = ''
+  state.libraryPlaylistsAt = 0
+  resetPlaylistLikeState()
 }
 
 function showLikes(options = {}) {
@@ -2056,6 +2133,7 @@ function showLikes(options = {}) {
     state.libraryTab = tab
     updateLibraryTabs()
     renderLibraryContent()
+    if (tab === 'playlists') syncLibraryPlaylists({ force: true })
   })
 
   const content = document.createElement('div')
@@ -2065,6 +2143,7 @@ function showLikes(options = {}) {
   els.results.replaceChildren(tabs, content)
   updateLibraryTabs()
   renderLibraryContent()
+  if (state.libraryTab === 'playlists') syncLibraryPlaylists({ force: true })
   if (!options.keepScroll) els.main.scrollTop = 0
 }
 
@@ -2197,7 +2276,11 @@ function renderLibraryPlaylists(host) {
 
 async function syncLibraryPlaylists(options = {}) {
   if (!state.account || state.libraryPlaylistsLoading) return
-  if (state.libraryPlaylistsLoaded && !options.force) {
+  if (
+    state.libraryPlaylistsLoaded &&
+    !options.force &&
+    Date.now() - state.libraryPlaylistsAt < PLAYLIST_LIKES_TTL
+  ) {
     renderLibraryContent()
     return
   }
@@ -2206,13 +2289,22 @@ async function syncLibraryPlaylists(options = {}) {
   state.libraryPlaylistsError = ''
   try {
     const own = await api.accountPlaylists({ kind: 'own', limit: 50 })
-    let liked = { playlists: [] }
+    let liked = { playlists: state.libraryLikedPlaylists }
     try {
       liked = await api.accountPlaylists({ kind: 'liked', limit: 50 })
     } catch {}
     state.libraryPlaylists = own.playlists || []
-    state.libraryLikedPlaylists = liked.playlists || []
+    state.libraryLikedPlaylists = (liked.playlists || []).map((playlist) => ({
+      ...playlist,
+      liked: true,
+    }))
+    for (const playlist of state.libraryLikedPlaylists) {
+      if (playlist && playlist.id) state.likedPlaylistIds.add(String(playlist.id))
+    }
+    state.playlistLikesAt = Date.now()
+    state.libraryPlaylistsAt = Date.now()
     state.libraryPlaylistsLoaded = true
+    writePlaylistLikesCache()
   } catch (err) {
     state.libraryPlaylistsError = errorText(err, 'SoundCloud не отдал список плейлистов.')
   } finally {
@@ -3503,10 +3595,18 @@ function makeProfileTrackRow(track, index, list) {
 }
 
 function makePlaylistCard(playlist) {
-  const card = document.createElement('button')
-  card.type = 'button'
+  const card = document.createElement('div')
   card.className = 'pf-playlist'
   card.dataset.playlist = String(playlist.id)
+  card.setAttribute('role', 'button')
+  card.tabIndex = 0
+
+  if (playlist.liked === true && playlist.id) {
+    state.likedPlaylistIds.add(String(playlist.id))
+    schedulePlaylistLikesCacheWrite()
+  }
+
+  const liked = playlist.liked === true || isPlaylistLiked(playlist.id)
   card.innerHTML =
     `<span class="pf-playlist-cover">${
       playlist.artwork
@@ -3515,14 +3615,34 @@ function makePlaylistCard(playlist) {
     }</span>` +
     `<span class="pf-playlist-title">${esc(playlist.title)}</span>` +
     `<span class="pf-playlist-author">${esc(playlist.user)}</span>` +
-    `<span class="pf-playlist-meta">${fmtCount(playlist.trackCount)} ${plural(playlist.trackCount, 'трек', 'трека', 'треков')}${playlist.createdAt ? ' · ' + esc(profileAgo(playlist.createdAt)) : ''}</span>`
+    `<span class="pf-playlist-meta">${fmtCount(playlist.trackCount)} ${plural(playlist.trackCount, 'трек', 'трека', 'треков')}${playlist.createdAt ? ' · ' + esc(profileAgo(playlist.createdAt)) : ''}</span>` +
+    `<button type="button" class="pf-playlist-like${liked ? ' active' : ''}" data-playlist-like="${esc(playlist.id)}" aria-pressed="${liked ? 'true' : 'false'}" aria-label="${liked ? 'Убрать плейлист из лайков' : 'Лайкнуть плейлист'}" title="${liked ? 'Убрать из лайков SoundCloud' : 'Лайкнуть в SoundCloud'}">${liked ? ICON.heart : ICON.heartOutline}</button>`
 
-  card.addEventListener('click', () => openPlaylist(playlist.id))
+  const open = () => openPlaylist(playlist.id)
+  card.addEventListener('click', (event) => {
+    if (event.target.closest('.pf-playlist-like')) return
+    open()
+  })
+  card.addEventListener('keydown', (event) => {
+    if (event.target.closest('.pf-playlist-like')) return
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.preventDefault()
+    open()
+  })
+
+  const like = $('.pf-playlist-like', card)
+  if (like) {
+    like.addEventListener('click', (event) => {
+      event.stopPropagation()
+      togglePlaylistLike(playlist.id, playlist)
+    })
+  }
 
   card.querySelectorAll('img').forEach((img) => {
     img.addEventListener('error', () => img.remove())
   })
 
+  if (playlist.liked !== true) syncPlaylistLikeStatus(playlist.id)
   return card
 }
 
@@ -3641,6 +3761,7 @@ function renderPlaylist() {
 
   const tracks = state.playlistTracks
   const kind = playlist.isAlbum ? 'Альбом' : 'Плейлист'
+  const liked = playlist.liked === true || isPlaylistLiked(playlist.id)
   const author = playlist.userId
     ? `<button type="button" class="artist-link playlist-author" data-user="${esc(playlist.userId)}">${esc(playlist.user)}</button>`
     : `<span class="playlist-author">${esc(playlist.user)}</span>`
@@ -3665,6 +3786,7 @@ function renderPlaylist() {
     '<div class="playlist-actions">' +
     `<button type="button" class="btn primary" id="playlistPlay"${tracks.length ? '' : ' disabled'}>Слушать всё</button>` +
     `<button type="button" class="btn" id="playlistShuffle"${tracks.length ? '' : ' disabled'}>Перемешать</button>` +
+    `<button type="button" class="btn playlist-like-btn${liked ? ' active' : ''}" id="playlistLike" data-playlist-like="${esc(playlist.id)}" aria-pressed="${liked ? 'true' : 'false'}" title="${liked ? 'Убрать плейлист из лайков SoundCloud' : 'Лайкнуть плейлист в SoundCloud'}">${liked ? ICON.heart : ICON.heartOutline}<span>${liked ? 'В лайках' : 'Лайк'}</span></button>` +
     (playlist.permalink
       ? '<button type="button" class="text-btn playlist-external" id="playlistExternal">На SoundCloud</button>'
       : '') +
@@ -3683,6 +3805,8 @@ function renderPlaylist() {
   if (play) play.addEventListener('click', () => startPlaylist(false))
   const shuffle = $('#playlistShuffle', page)
   if (shuffle) shuffle.addEventListener('click', () => startPlaylist(true))
+  const like = $('#playlistLike', page)
+  if (like) like.addEventListener('click', () => togglePlaylistLike(playlist.id, playlist))
   const external = $('#playlistExternal', page)
   if (external) {
     external.addEventListener('click', () => api.openExternal(playlist.permalink).catch(() => {}))
@@ -3701,6 +3825,8 @@ function renderPlaylist() {
     })
     markRows()
   }
+
+  syncPlaylistLikeStatus(playlist.id, { force: true })
 }
 
 function startPlaylist(shuffle) {
@@ -4861,6 +4987,184 @@ async function toggleLike() {
   } finally {
     state.likeBusy = false
     els.likeBtn.disabled = false
+  }
+}
+
+/* ------------------------------------------------------ лайки плейлистов */
+
+function updatePlaylistLikeButtons(playlistId) {
+  const id = String(playlistId || '')
+  if (!id) return
+  const liked = isPlaylistLiked(id)
+  const icon = liked ? ICON.heart : ICON.heartOutline
+  const label = liked
+    ? 'Убрать плейлист из лайков SoundCloud'
+    : 'Лайкнуть плейлист в SoundCloud'
+
+  $$('[data-playlist-like]').forEach((button) => {
+    if (button.dataset.playlistLike !== id) return
+    button.classList.toggle('active', liked)
+    button.setAttribute('aria-pressed', liked ? 'true' : 'false')
+    button.title = label
+
+    if (button.classList.contains('playlist-like-btn')) {
+      button.innerHTML = `${icon}<span>${liked ? 'В лайках' : 'Лайк'}</span>`
+    } else {
+      button.innerHTML = icon
+      button.setAttribute('aria-label', label)
+    }
+  })
+}
+
+function applyPlaylistLiked(playlistId, liked, options = {}) {
+  const id = String(playlistId || '')
+  if (!id) return
+
+  if (liked) state.likedPlaylistIds.add(id)
+  else state.likedPlaylistIds.delete(id)
+  state.playlistLikesAt = Date.now()
+
+  if (options.persist === false) schedulePlaylistLikesCacheWrite()
+  else writePlaylistLikesCache()
+
+  updatePlaylistLikeButtons(id)
+  if (state.playlist && String(state.playlist.id) === id) state.playlist.liked = Boolean(liked)
+
+  if (options.animateButton) {
+    options.animateButton.classList.remove('pop')
+    void options.animateButton.offsetWidth
+    options.animateButton.classList.add('pop')
+    setTimeout(() => options.animateButton.classList.remove('pop'), 460)
+  }
+}
+
+async function syncPlaylistLikeStatus(playlistId, options = {}) {
+  const id = String(playlistId || '')
+  if (!id || playlistLikeBusy.has(id)) return
+
+  if (!state.account || !state.account.authenticated) {
+    applyPlaylistLiked(id, false, { persist: false })
+    return
+  }
+
+  const checkedAt = playlistLikeCheckedAt.get(id) || 0
+  if (!options.force && Date.now() - checkedAt < PLAYLIST_LIKES_TTL) return
+  playlistLikeCheckedAt.set(id, Date.now())
+
+  try {
+    const result = await api.playlistLikeStatus({
+      playlistId: id,
+      force: Boolean(options.force),
+    })
+    if (!result || playlistLikeBusy.has(id)) return
+    if (result.authenticated) {
+      applyPlaylistLiked(id, Boolean(result.liked), { persist: false })
+      return
+    }
+    if (state.account && state.account.authenticated) {
+      state.account = (await api.accountGet().catch(() => null)) || state.account
+      renderAccountChip()
+      renderAccountPanel()
+    }
+  } catch {}
+}
+
+function syncVisiblePlaylistLikes() {
+  if (state.view === 'playlist' && state.playlist) {
+    syncPlaylistLikeStatus(state.playlist.id, { force: true })
+  }
+  const ids = new Set(
+    $$('[data-playlist-like]')
+      .map((button) => button.dataset.playlistLike)
+      .filter(Boolean),
+  )
+  ids.forEach((id) => syncPlaylistLikeStatus(id))
+}
+
+function findPlaylistById(playlistId) {
+  const id = String(playlistId || '')
+  if (!id) return null
+  const pools = [
+    state.playlist ? [state.playlist] : [],
+    state.libraryLikedPlaylists,
+    state.libraryPlaylists,
+    state.profilePlaylists,
+    (state.viewState && state.viewState.playlists) || [],
+  ]
+  for (const pool of pools) {
+    const found = (pool || []).find((item) => item && String(item.id) === id)
+    if (found) return found
+  }
+  return null
+}
+
+function upsertLikedPlaylist(playlist) {
+  const found = playlist || findPlaylistById(playlist && playlist.id)
+  if (!found || !found.id) return
+  const item = { ...found, liked: true }
+  state.libraryLikedPlaylists = [
+    item,
+    ...state.libraryLikedPlaylists.filter((entry) => String(entry.id) !== String(item.id)),
+  ]
+  state.libraryPlaylistsAt = Date.now()
+  schedulePlaylistLikesCacheWrite()
+}
+
+function removeLikedPlaylist(playlistId) {
+  const id = String(playlistId || '')
+  state.libraryLikedPlaylists = state.libraryLikedPlaylists.filter(
+    (playlist) => String(playlist.id) !== id,
+  )
+  state.libraryPlaylistsAt = Date.now()
+  schedulePlaylistLikesCacheWrite()
+}
+
+function refreshLibraryPlaylistsView() {
+  if (state.view === 'likes' && state.libraryTab === 'playlists') renderLibraryContent()
+}
+
+async function togglePlaylistLike(playlistId, playlist) {
+  const id = String(playlistId || '')
+  if (!id || playlistLikeBusy.has(id)) return
+  if (!ensureAccount('лайкать плейлисты')) return
+
+  const previous = isPlaylistLiked(id)
+  const target = !previous
+  const button = $$('[data-playlist-like]').find(
+    (element) => element.dataset.playlistLike === id,
+  )
+
+  playlistLikeBusy.add(id)
+  applyPlaylistLiked(id, target, { animateButton: button })
+
+  try {
+    const result = await api.playlistLikeSet({ playlistId: id, liked: target })
+    if (!result || result.ok === false) {
+      throw new Error((result && result.error) || 'не удалось изменить лайк плейлиста')
+    }
+
+    const confirmed = result.liked == null ? target : Boolean(result.liked)
+    applyPlaylistLiked(id, confirmed, { persist: false })
+    if (confirmed) upsertLikedPlaylist(playlist || findPlaylistById(id))
+    else removeLikedPlaylist(id)
+    writePlaylistLikesCache()
+
+    showToast(
+      confirmed
+        ? 'Плейлист добавлен в лайки SoundCloud'
+        : 'Плейлист убран из лайков SoundCloud',
+    )
+    refreshLibraryPlaylistsView()
+  } catch (err) {
+    applyPlaylistLiked(id, previous)
+    const message = errorText(err, 'Не удалось изменить лайк плейлиста')
+    showToast(message)
+    if (/вход|войди|oauth|401|403|авториз|аккаунт/i.test(message)) {
+      state.account = (await api.accountGet().catch(() => state.account)) || state.account
+      openAccount()
+    }
+  } finally {
+    playlistLikeBusy.delete(id)
   }
 }
 
@@ -7576,6 +7880,19 @@ async function loadAccount() {
     state.likesLoaded = true
   }
 
+  const cachedPlaylistLikes = readPlaylistLikesCache()
+  if (
+    state.account &&
+    cachedPlaylistLikes &&
+    String(cachedPlaylistLikes.userId) === String(state.account.id)
+  ) {
+    state.likedPlaylistIds = new Set(cachedPlaylistLikes.ids)
+    state.playlistLikesAt = cachedPlaylistLikes.at || 0
+    if (cachedPlaylistLikes.playlists.length) {
+      state.libraryLikedPlaylists = cachedPlaylistLikes.playlists
+    }
+  }
+
   const cachedWave = readWaveCache()
   if (state.account && cachedWave && String(cachedWave.userId) === String(state.account.id)) {
     state.wave = cachedWave.tracks || []
@@ -7590,6 +7907,7 @@ async function loadAccount() {
   renderWaveCta()
   setTabs()
   syncLikeStatus(state.track)
+  syncVisiblePlaylistLikes()
 
   if (state.account) syncLikes({ force: true, silent: true })
 }

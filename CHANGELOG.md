@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.6.3 — 5 декабря 2026
+
+### Русский
+
+#### Лайки плейлистов
+
+- На экране плейлиста появилось сердечко рядом с «Слушать всё» и «Перемешать»; у лайкнутых плейлистов оно заполнено акцентным цветом.
+- На карточках плейлистов в поиске и профиле добавлено компактное сердечко, которое появляется при наведении.
+- Лайк и анлайк синхронизируются с аккаунтом SoundCloud через `PUT`/`DELETE /users/{id}/playlist_likes/{playlistId}`; предусмотрен резервный запрос через `soundcloud.com`.
+- Состояние проверяется по `/me/playlist_likes/ids` и кэшируется, поэтому сердечки не создают лишних запросов.
+- После изменения сразу обновляются **Библиотека → Плейлисты** и локальный кэш; при открытии вкладки список освежается с SoundCloud.
+- Сердечко обновляется оптимистично, а при ошибке или неавторизованном аккаунте возвращается в прежнее состояние и показывается уведомление.
+- Включает исправление метаданных треков плейлиста из 1.6.2.
+
+### English
+
+#### Playlist likes
+
+- The playlist screen now has a heart next to «Play all» and «Shuffle»; liked playlists show a filled accent heart.
+- Playlist cards in search and profiles have a compact heart that appears on hover.
+- Likes and unlikes sync to the SoundCloud account via `PUT`/`DELETE /users/{id}/playlist_likes/{playlistId}`, with a fallback request through `soundcloud.com`.
+- Like state is checked via `/me/playlist_likes/ids` and cached, so hearts do not create unnecessary requests.
+- **Library → Playlists** and the local cache update immediately after a change; the list refreshes from SoundCloud when the tab is opened.
+- The heart updates optimistically and rolls back with a toast on API or auth errors.
+- Includes the playlist track metadata fix from 1.6.2.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.3.exe` · `SoundCloud Mod-Portable-1.6.3.exe`
+
 ## 1.6.2 — 5 декабря 2026
 
 ### Русский

@@ -2118,6 +2118,7 @@ function dropAccountToken() {
   if (!config.account || (!config.account.token && !config.account.tokenEnc)) return
   const { token, tokenEnc, ...rest } = config.account
   saveConfig({ account: rest })
+  resetPlaylistLikeCache()
 }
 
 async function currentUserId() {
@@ -2317,6 +2318,221 @@ async function likeApplied(trackId, liked) {
   return false
 }
 
+/* --------------------------------------------------- лайки плейлистов */
+
+const PLAYLIST_LIKES_TTL = 60 * 1000
+let playlistLikeIdsCache = null
+let playlistLikeIdsPromise = null
+let playlistLikeFetchSeq = 0
+
+function resetPlaylistLikeCache() {
+  playlistLikeIdsCache = null
+  playlistLikeIdsPromise = null
+  playlistLikeFetchSeq += 1
+}
+
+function addPlaylistIdsFromPayload(payload, ids) {
+  const list = Array.isArray(payload)
+    ? payload
+    : (payload && (payload.collection || payload.ids || payload.playlist_likes)) || []
+
+  for (const item of list) {
+    if (item == null) continue
+    const raw = item.playlist || item.playlist_like || item
+    const value =
+      (raw && (raw.id || raw.playlist_id)) ||
+      (item && (item.id || item.playlist_id)) ||
+      item
+    const id = String(value == null ? '' : value).trim()
+    if (/^\d+$/.test(id)) ids.add(id)
+  }
+}
+
+function playlistLikeEndpoints(userId) {
+  return [
+    '/me/playlist_likes/ids?limit=200',
+    `/users/${userId}/playlist_likes/ids?limit=200`,
+    '/me/likes/playlists/ids?limit=200',
+  ]
+}
+
+// ID лайкнутых плейлистов меняются редко, поэтому держим их в памяти
+// и обновляем после каждого PUT/DELETE. Это избавляет карточки от
+// отдельного сетевого запроса на каждое сердечко.
+async function fetchLikedPlaylistIds({ force = false, maxPages = 10, fresh = false } = {}) {
+  if (!accountToken()) return new Set()
+
+  const userId = String(await currentUserId())
+  if (
+    !force &&
+    playlistLikeIdsCache &&
+    playlistLikeIdsCache.userId === userId &&
+    Date.now() - playlistLikeIdsCache.at < PLAYLIST_LIKES_TTL
+  ) {
+    return playlistLikeIdsCache.ids
+  }
+
+  // После записи нужен гарантированно свежий ответ, даже если прямо сейчас
+  // выполняется запрос, начатый до PUT/DELETE.
+  if (!fresh && playlistLikeIdsPromise) return playlistLikeIdsPromise
+
+  const seq = ++playlistLikeFetchSeq
+  const request = (async () => {
+    const me = await currentUserId()
+    let payload = null
+    let lastError = null
+
+    for (const endpoint of playlistLikeEndpoints(me)) {
+      try {
+        payload = await apiAuth(endpoint)
+        lastError = null
+        break
+      } catch (err) {
+        lastError = err
+        if (err && (err.status === 401 || err.status === 403)) break
+      }
+    }
+
+    if (payload == null) {
+      if (playlistLikeIdsCache && playlistLikeIdsCache.userId === userId) {
+        return playlistLikeIdsCache.ids
+      }
+      throw lastError || new Error('SoundCloud не отдал список лайкнутых плейлистов')
+    }
+
+    const ids = new Set()
+    addPlaylistIdsFromPayload(payload, ids)
+
+    let next = !Array.isArray(payload) && payload && payload.next_href ? payload.next_href : ''
+    for (let page = 1; page < maxPages && next; page++) {
+      const more = await apiAuth(next)
+      addPlaylistIdsFromPayload(more, ids)
+      next = !Array.isArray(more) && more && more.next_href ? more.next_href : ''
+    }
+
+    // Более новый запрос уже мог обновить кэш — не перезаписываем его старыми данными.
+    if (seq === playlistLikeFetchSeq) {
+      playlistLikeIdsCache = { userId, ids, at: Date.now() }
+    }
+    return ids
+  })()
+
+  playlistLikeIdsPromise = request
+  try {
+    return await request
+  } finally {
+    if (playlistLikeIdsPromise === request) playlistLikeIdsPromise = null
+  }
+}
+
+async function fetchPlaylistLikeStatus(playlistId, force = false) {
+  if (!accountToken()) return { authenticated: false, liked: false }
+
+  const userId = String(await currentUserId())
+
+  try {
+    const ids = await fetchLikedPlaylistIds({ force })
+    const latest =
+      playlistLikeIdsCache && playlistLikeIdsCache.userId === userId
+        ? playlistLikeIdsCache.ids
+        : ids
+    return { authenticated: true, liked: latest.has(String(playlistId)) }
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 403)) {
+      try {
+        await fetchMe(accountToken())
+      } catch {
+        dropAccountToken()
+        return { authenticated: false, liked: false }
+      }
+    }
+
+    // Если сеть/эндпоинт временно недоступны, не сбрасываем уже
+    // известное состояние сердечка.
+    if (playlistLikeIdsCache && playlistLikeIdsCache.userId === userId) {
+      return {
+        authenticated: Boolean(accountToken()),
+        liked: playlistLikeIdsCache.ids.has(String(playlistId)),
+      }
+    }
+    return { authenticated: Boolean(accountToken()), liked: false }
+  }
+}
+
+async function playlistLikeApplied(playlistId, liked) {
+  const delays = [500, 1100, 1900]
+  for (const delay of delays) {
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    try {
+      const ids = await fetchLikedPlaylistIds({ force: true, fresh: true, maxPages: 2 })
+      if (ids.has(String(playlistId)) === Boolean(liked)) return true
+    } catch {}
+  }
+  return false
+}
+
+async function setPlaylistLike(playlistId, liked) {
+  if (!accountToken()) throw new Error('Войди в SoundCloud, чтобы лайкать плейлисты')
+
+  const token = accountToken()
+  const userId = await currentUserId()
+  const cid = await getClientId()
+  const method = liked ? 'PUT' : 'DELETE'
+  const urls = [
+    `${API}/users/${userId}/playlist_likes/${playlistId}?client_id=${cid}`,
+    `https://soundcloud.com/users/${userId}/playlist_likes/${playlistId}?oauth_token=${encodeURIComponent(token)}&client_id=${cid}`,
+  ]
+
+  let status = 0
+  let browserError = null
+
+  try {
+    for (const url of urls) {
+      let result = await writeRequestInBrowser(method, url, token)
+
+      // Окно могло «протухнуть» по антибот-cookie — перезагружаем и пробуем снова.
+      if (result && result.status === 403) {
+        closeWriteWindow()
+        result = await writeRequestInBrowser(method, url, token, { full: true })
+      }
+
+      if (result && result.ok) {
+        const confirmed = await playlistLikeApplied(playlistId, liked)
+        if (confirmed) {
+          // Если пришлось поднимать тяжёлую страницу — в следующий раз снова лёгкая.
+          if (writeWindowFull) closeWriteWindow()
+          return { ok: true, liked }
+        }
+        throw new Error('SoundCloud не подтвердил изменение лайка плейлиста')
+      }
+
+      status = (result && result.status) || 0
+      browserError = (result && (result.body || result.error)) || null
+      if (status !== 403 && status !== 404 && status !== 405) break
+    }
+  } catch (err) {
+    if (err && /не подтвердил/.test(err.message)) throw err
+    browserError = (err && err.message) || browserError
+  }
+
+  if (status === 401 || status === 403) {
+    try {
+      await fetchMe(token)
+    } catch {
+      dropAccountToken()
+      throw new Error('SoundCloud отклонил запрос — войди в аккаунт заново')
+    }
+    throw new Error('SoundCloud заблокировал запрос — попробуй ещё раз')
+  }
+
+  if (status === 400 || status === 404 || status === 422) {
+    throw new Error('SoundCloud не принял лайк плейлиста — попробуй ещё раз')
+  }
+
+  if (browserError) console.warn('[playlist-like]', method, status, browserError)
+  throw new Error('Не удалось изменить лайк плейлиста в SoundCloud')
+}
+
 /* ------------------------------------------------------------- подписки */
 
 async function userTracks(userId, offset = 0, limit = 30, cursor = '') {
@@ -2498,22 +2714,34 @@ async function accountPlaylistsPage(kind, offset = 0, limit = 50) {
   const liked = kind === 'liked'
   const me = await currentUserId()
   const query = `limit=${limit}&offset=${offset}&linked_partitioning=1`
-  const primary = liked
-    ? `/me/likes/playlists?${query}`
-    : `/me/playlists?${query}`
-  const fallback = liked
-    ? `/users/${me}/likes/playlists?${query}`
-    : `/users/${me}/playlists?${query}`
+  const endpoints = liked
+    ? [
+        `/me/likes/playlists?${query}`,
+        `/users/${me}/likes/playlists?${query}`,
+        `/me/playlist_likes?${query}`,
+        `/users/${me}/playlist_likes?${query}`,
+      ]
+    : [`/me/playlists?${query}`, `/users/${me}/playlists?${query}`]
 
-  let data
-  try {
-    data = await apiAuth(primary)
-  } catch {
-    data = await apiAuth(fallback)
+  let data = null
+  let lastError = null
+  for (const endpoint of endpoints) {
+    try {
+      data = await apiAuth(endpoint)
+      lastError = null
+      break
+    } catch (err) {
+      lastError = err
+    }
   }
+  if (data == null) throw lastError || new Error('SoundCloud не отдал список плейлистов')
+
+  const playlists = normalizePlaylistCollection(data).map((playlist) =>
+    liked ? { ...playlist, liked: true } : playlist,
+  )
 
   return {
-    playlists: normalizePlaylistCollection(data),
+    playlists,
     next: Boolean(data && data.next_href),
     offset,
   }
@@ -4308,15 +4536,21 @@ ipcMain.handle('sc:account:set', (_event, account) => {
   if (next && sameUser && current.token) next.token = current.token
 
   saveConfig({ account: next })
+  resetPlaylistLikeCache()
   return publicAccount()
 })
 
 ipcMain.handle('sc:account:clear', () => {
   saveConfig({ account: null })
+  resetPlaylistLikeCache()
   return null
 })
 
-ipcMain.handle('sc:account:login', () => openSoundCloudLogin())
+ipcMain.handle('sc:account:login', async () => {
+  const account = await openSoundCloudLogin()
+  resetPlaylistLikeCache()
+  return account
+})
 
 ipcMain.handle('sc:account:logout', () => {
   if (config.account && (config.account.token || config.account.tokenEnc)) {
@@ -4324,7 +4558,20 @@ ipcMain.handle('sc:account:logout', () => {
     saveConfig({ account: rest })
   }
   closeWriteWindow()
+  resetPlaylistLikeCache()
   return publicAccount()
+})
+
+ipcMain.handle('sc:playlist:like-status', async (_event, options = {}) => {
+  const id = Number(options.playlistId || options.id || options)
+  if (!id) return { authenticated: false, liked: false }
+  return fetchPlaylistLikeStatus(id, Boolean(options.force))
+})
+
+ipcMain.handle('sc:playlist:like-set', async (_event, options = {}) => {
+  const id = Number(options.playlistId)
+  if (!id) throw new Error('Не выбран плейлист')
+  return setPlaylistLike(id, Boolean(options.liked))
 })
 
 ipcMain.handle('sc:like:status', async (_event, trackId) => {

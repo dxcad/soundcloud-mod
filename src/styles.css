@@ -4935,6 +4935,7 @@ body.compact .lyrics-line.active {
 }
 
 .pf-playlist {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -4947,12 +4948,80 @@ body.compact .lyrics-line.active {
   font-family: inherit;
   text-align: left;
   cursor: pointer;
+  user-select: none;
   transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.pf-playlist:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .pf-playlist:hover {
   border-color: var(--line-strong);
   background: color-mix(in srgb, var(--bg-2) 66%, transparent);
+}
+
+.pf-playlist-like {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  background: rgba(10, 10, 12, 0.68);
+  color: #fff;
+  opacity: 0;
+  transform: translateY(2px) scale(0.92);
+  cursor: pointer;
+  transition: opacity 0.16s ease, transform 0.16s ease, background 0.16s ease,
+    color 0.16s ease, border-color 0.16s ease;
+}
+
+.pf-playlist:hover .pf-playlist-like,
+.pf-playlist:focus-within .pf-playlist-like,
+.pf-playlist-like.active {
+  opacity: 1;
+  transform: none;
+}
+
+.pf-playlist-like:hover {
+  background: rgba(20, 20, 24, 0.88);
+}
+
+.pf-playlist-like svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+
+.pf-playlist-like.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.pf-playlist-like.active svg {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.pf-playlist-like.pop svg {
+  animation: like-pop 0.46s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+@media (hover: none) {
+  .pf-playlist-like {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .pf-playlist-cover {
@@ -5154,6 +5223,36 @@ body.compact .lyrics-line.active {
 
 .playlist-external {
   margin-left: 4px;
+}
+
+.playlist-like-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.playlist-like-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  transition: fill 0.18s ease, stroke 0.18s ease;
+}
+
+.playlist-like-btn.active {
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--line));
+  color: var(--accent);
+}
+
+.playlist-like-btn.active svg {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.playlist-like-btn.pop svg {
+  animation: like-pop 0.46s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 
 .playlist-track-list {
