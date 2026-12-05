@@ -2481,13 +2481,13 @@ async function setTrackRepost(trackId, reposted) {
 
 /* --------------------------------------------------------------- моя волна */
 
-const WAVE_SEEDS = 6
+const WAVE_SEEDS_MIN = 4
+const WAVE_SEEDS_MAX = 5
 const WAVE_TARGET = 60
+const WAVE_CANDIDATES = 120
+const WAVE_LIKES_POOL = 250
+const WAVE_FOLLOW_LIMIT = 3
 const WAVE_TTL = 10 * 60 * 1000
-
-function isPlayable(track) {
-  return Boolean(track) && track.streamable !== false && track.policy !== 'BLOCK' && !track.goPlus
-}
 
 async function filterPlayable(tracks) {
   const result = []
@@ -2534,6 +2534,59 @@ function shuffleList(list) {
   return out
 }
 
+function normalizeMixText(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function mixNameKey(track) {
+  return normalizeMixText(track && track.user) + '|' + normalizeMixText(track && track.title)
+}
+
+function mixArtistKey(track) {
+  return normalizeMixText(track && track.user) || 'unknown'
+}
+
+function dedupeMixTracks(tracks, blockedIds = new Set()) {
+  const result = []
+  const ids = new Set()
+  const names = new Set()
+
+  for (const track of tracks) {
+    if (!track || !track.id) continue
+    const id = String(track.id)
+    if (blockedIds.has(id) || ids.has(id)) continue
+    const name = mixNameKey(track)
+    if (names.has(name)) continue
+    ids.add(id)
+    names.add(name)
+    result.push(track)
+  }
+
+  return result
+}
+
+function interleaveMixArtists(tracks) {
+  const pool = tracks.slice()
+  const result = []
+  let lastArtist = ''
+
+  while (pool.length) {
+    let index = pool.findIndex((track) => mixArtistKey(track) !== lastArtist)
+    if (index < 0) index = 0
+    const [track] = pool.splice(index, 1)
+    result.push(track)
+    lastArtist = mixArtistKey(track)
+  }
+
+  return result
+}
+
 function collectionOf(data) {
   if (!data) return []
   if (Array.isArray(data)) return data
@@ -2553,12 +2606,20 @@ async function tracksByIds(ids) {
   return collectionOf(data)
 }
 
-async function relatedTracks(trackId, limit = 30) {
+async function relatedTracks(trackId, limit = 30, offset = 0) {
+  const safeOffset = Math.max(0, Math.floor(Number(offset) || 0))
   const attempts = [
-    `/tracks/${trackId}/related?limit=${limit}&offset=0&linked_partitioning=1`,
+    `/tracks/${trackId}/related?limit=${limit}&offset=${safeOffset}&linked_partitioning=1`,
+  ]
+
+  if (safeOffset > 0) {
+    attempts.push(`/tracks/${trackId}/related?limit=${limit}&offset=0&linked_partitioning=1`)
+  }
+
+  attempts.push(
     `/stations/soundcloud:track-stations:${trackId}?limit=${limit}`,
     `/stations/soundcloud:track-stations:${trackId}/tracks?limit=${limit}`,
-  ]
+  )
 
   for (const path of attempts) {
     try {
@@ -2575,15 +2636,33 @@ async function relatedTracks(trackId, limit = 30) {
   return []
 }
 
-async function loadLikedTracks(userId, max = 100) {
-  const result = []
+async function loadLikedTrackPool(userId, max = WAVE_LIKES_POOL) {
+  const pageSize = 50
+  let totalLikes = 0
+
+  try {
+    const profile = await apiGet(`/users/${userId}`)
+    totalLikes = Math.max(0, Number(profile && profile.likes_count) || 0)
+  } catch {}
+
+  const pageCount = Math.max(1, Math.ceil((totalLikes || max) / pageSize))
+  const maxPages = Math.max(1, Math.ceil(max / pageSize))
+  const offsets = shuffleList(Array.from({ length: pageCount }, (_, index) => index))
+    .slice(0, Math.min(maxPages, pageCount))
+    .map((page) => page * pageSize)
+
+  const settled = await Promise.allSettled(
+    offsets.map((offset) =>
+      apiGet(`/users/${userId}/likes?limit=${pageSize}&offset=${offset}&linked_partitioning=1`),
+    ),
+  )
+
+  const tracks = []
   const seen = new Set()
 
-  for (let offset = 0; offset < max; offset += 50) {
-    const data = await apiGet(
-      `/users/${userId}/likes?limit=50&offset=${offset}&linked_partitioning=1`,
-    )
-    const page = (data.collection || [])
+  for (const entry of settled) {
+    if (entry.status !== 'fulfilled') continue
+    const page = ((entry.value && entry.value.collection) || [])
       .map((item) => mapTrack(item && item.track ? item.track : null))
       .filter(Boolean)
 
@@ -2591,71 +2670,119 @@ async function loadLikedTracks(userId, max = 100) {
       const key = String(track.id)
       if (seen.has(key)) continue
       seen.add(key)
-      result.push(track)
+      tracks.push(track)
     }
-
-    if (!data.next_href || page.length < 50) break
   }
 
-  return result
+  return { tracks, totalLikes: totalLikes || tracks.length }
 }
 
-async function buildMyWave(userId, force = false) {
+async function loadOwnRepostTracks(userId) {
+  try {
+    const page = await userFeedPage(userId, 0, 40)
+    return page.items.filter((item) => item.repostBy)
+  } catch {
+    return []
+  }
+}
+
+async function loadFollowingMixTracks() {
+  let followed = []
+
+  try {
+    const ids = await followedUserIds(3)
+    followed = shuffleList(Array.from(ids)).slice(0, WAVE_FOLLOW_LIMIT)
+  } catch {
+    return []
+  }
+
+  if (!followed.length) return []
+
+  const jobs = []
+  for (const followedId of followed) {
+    jobs.push(
+      userLikesPage(followedId, Math.floor(Math.random() * 4) * 20, 20)
+        .then((page) => page.tracks)
+        .catch(() => []),
+    )
+    jobs.push(
+      userFeedPage(followedId, 0, 30)
+        .then((page) => page.items.filter((item) => item.repostBy))
+        .catch(() => []),
+    )
+  }
+
+  const settled = await Promise.allSettled(jobs)
+  const tracks = []
+
+  for (const entry of settled) {
+    if (entry.status === 'fulfilled' && Array.isArray(entry.value)) {
+      tracks.push(...entry.value)
+    }
+  }
+
+  return tracks
+}
+
+async function buildMyWave(userId, force = false, recentIds = new Set()) {
   const id = userId || (config.account && config.account.id)
   if (!id) throw new Error('Сначала подключи аккаунт SoundCloud')
 
   const cacheKey = String(id)
   if (!force && waveCache && waveCache.key === cacheKey && Date.now() - waveCache.at < WAVE_TTL) {
-    return waveCache.data
+    return { ...waveCache.data, fromCache: true }
   }
 
-  const liked = await loadLikedTracks(id, 100)
-  const likedIds = new Set(liked.map((track) => String(track.id)))
+  const likedPool = await loadLikedTrackPool(id)
+  const liked = likedPool.tracks
 
   if (!liked.length) {
-    const empty = { tracks: [], seeds: [], totalLikes: 0 }
+    const empty = { tracks: [], seeds: [], totalLikes: likedPool.totalLikes || 0 }
     waveCache = { key: cacheKey, at: Date.now(), data: empty }
     return empty
   }
 
-  const seeds = shuffleList(liked).slice(0, WAVE_SEEDS)
-  const settled = await Promise.allSettled(seeds.map((seed) => relatedTracks(seed.id, 30)))
-  const buckets = settled.map((entry) =>
-    (entry.status === 'fulfilled' ? entry.value : []).filter(
-      (track) => isPlayable(track) && !likedIds.has(String(track.id)),
-    ),
+  const blocked = new Set(
+    (recentIds instanceof Set ? Array.from(recentIds) : Array.isArray(recentIds) ? recentIds : [])
+      .map((value) => String(value))
+      .filter(Boolean),
   )
+  liked.forEach((track) => blocked.add(String(track.id)))
 
-  // Берём по одному треку из каждого «похожего» списка по кругу —
-  // так волна не превращается в один исполнитель.
-  const picked = []
-  const seen = new Set()
-  let added = true
+  const seedCount = Math.min(
+    liked.length,
+    WAVE_SEEDS_MIN + Math.floor(Math.random() * (WAVE_SEEDS_MAX - WAVE_SEEDS_MIN + 1)),
+  )
+  const seeds = shuffleList(liked).slice(0, seedCount)
 
-  while (added && picked.length < WAVE_TARGET) {
-    added = false
-    for (const bucket of buckets) {
-      while (bucket.length) {
-        const track = bucket.shift()
-        const key = String(track.id)
-        if (seen.has(key) || likedIds.has(key)) continue
-        seen.add(key)
-        picked.push(track)
-        added = true
-        break
-      }
-      if (picked.length >= WAVE_TARGET) break
-    }
+  const [relatedSettled, ownReposts, followingTracks] = await Promise.all([
+    Promise.allSettled(
+      seeds.map((seed) => relatedTracks(seed.id, 40, Math.floor(Math.random() * 3) * 30)),
+    ),
+    loadOwnRepostTracks(id),
+    loadFollowingMixTracks(),
+  ])
+
+  const related = []
+  for (const entry of relatedSettled) {
+    if (entry.status === 'fulfilled') related.push(...entry.value)
   }
+
+  const candidates = dedupeMixTracks(
+    shuffleList([...related, ...ownReposts, ...followingTracks]),
+    blocked,
+  ).slice(0, WAVE_CANDIDATES)
 
   // SoundCloud отдаёт в related и Go+-треки: проверяем полные данные пачками
   // и оставляем только те, у которых есть обычный поток.
-  const playable = await filterPlayable(picked)
+  const playable = await filterPlayable(candidates)
+  const fresh = dedupeMixTracks(playable, blocked)
+  const tracks = interleaveMixArtists(shuffleList(fresh)).slice(0, WAVE_TARGET)
 
   const data = {
-    tracks: playable,
+    tracks,
     seeds: seeds.map((track) => ({ id: track.id, title: track.title, user: track.user })),
-    totalLikes: liked.length,
+    totalLikes: likedPool.totalLikes || liked.length,
   }
   waveCache = { key: cacheKey, at: Date.now(), data }
   return data
@@ -3915,7 +4042,13 @@ ipcMain.handle('sc:account:likes', async (_event, options = {}) => {
 
 ipcMain.handle('sc:wave', async (_event, options = {}) => {
   const userId = options.userId || (config.account && config.account.id)
-  return buildMyWave(userId, Boolean(options.force))
+  const recentIds = new Set(
+    (Array.isArray(options.recentIds) ? options.recentIds : [])
+      .slice(0, 300)
+      .map((value) => String(value))
+      .filter(Boolean),
+  )
+  return buildMyWave(userId, Boolean(options.force), recentIds)
 })
 
 ipcMain.handle('sc:stream', async (_event, id, options = {}) =>

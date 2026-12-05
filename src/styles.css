@@ -6317,8 +6317,13 @@ html[data-preset="minimal"] body.line-progress .wave-line-fill {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent-color, var(--accent)) 30%, transparent);
   border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--accent-color, var(--accent)) 14%, transparent);
+  color: var(--accent-color, var(--accent));
   font-size: 9.5px;
   font-weight: 700;
   line-height: 1.6;
@@ -6326,14 +6331,18 @@ html[data-preset="minimal"] body.line-progress .wave-line-fill {
   white-space: nowrap;
 }
 
-.source-badge.soundcloud {
-  background: rgba(255, 85, 0, 0.14);
-  color: #ff9a5c;
+.source-badge.soundcloud,
+.source-badge.youtube {
+  border-color: color-mix(in srgb, var(--accent-color, var(--accent)) 30%, transparent);
+  background: color-mix(in srgb, var(--accent-color, var(--accent)) 14%, transparent);
+  color: var(--accent-color, var(--accent));
 }
 
-.source-badge.youtube {
-  background: rgba(255, 45, 45, 0.14);
-  color: #ff7a7a;
+.source-badge svg {
+  width: 1em;
+  height: 1em;
+  color: inherit;
+  fill: currentColor;
 }
 
 .row-sub .source-badge {

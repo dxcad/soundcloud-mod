@@ -399,6 +399,7 @@ const state = {
   waveTotalLikes: 0,
   waveLoaded: false,
   waveLoading: false,
+  waveNeedsRefresh: false,
   liked: false,
   likeBusy: false,
   viewState: { type: 'home' },
@@ -2075,6 +2076,8 @@ function renderLikesEmpty(message) {
 /* ---------------------------------------------------------------- миксы */
 
 const WAVE_KEY = 'sc_wave'
+const MIX_HISTORY_KEY = 'sc_mix_history_v1'
+const MIX_HISTORY_LIMIT = 150
 
 function readWaveCache() {
   try {
@@ -2083,6 +2086,39 @@ function readWaveCache() {
   } catch {
     return null
   }
+}
+
+function mixHistoryUserKey() {
+  return state.account && state.account.id ? String(state.account.id) : ''
+}
+
+function readMixHistory() {
+  const key = mixHistoryUserKey()
+  if (!key) return []
+  const store = readJsonStorage(MIX_HISTORY_KEY, {})
+  const list =
+    store && typeof store === 'object' && !Array.isArray(store) && Array.isArray(store[key])
+      ? store[key]
+      : []
+  return list
+    .map((value) => String(value))
+    .filter(Boolean)
+    .slice(0, MIX_HISTORY_LIMIT)
+}
+
+function rememberMixHistory(tracks) {
+  const key = mixHistoryUserKey()
+  if (!key || !Array.isArray(tracks) || !tracks.length) return
+
+  const ids = tracks.map((track) => String((track && track.id) || '')).filter(Boolean)
+  if (!ids.length) return
+
+  const store = readJsonStorage(MIX_HISTORY_KEY, {})
+  const safeStore =
+    store && typeof store === 'object' && !Array.isArray(store) ? { ...store } : {}
+  const previous = Array.isArray(safeStore[key]) ? safeStore[key].map(String) : []
+  safeStore[key] = Array.from(new Set([...ids, ...previous])).slice(0, MIX_HISTORY_LIMIT)
+  writeJsonStorage(MIX_HISTORY_KEY, safeStore)
 }
 
 function writeWaveCache() {
@@ -2106,6 +2142,7 @@ function clearWave() {
   state.waveSeeds = []
   state.waveTotalLikes = 0
   state.waveLoaded = false
+  state.waveNeedsRefresh = false
   try {
     localStorage.removeItem(WAVE_KEY)
   } catch {}
@@ -2164,9 +2201,16 @@ async function showWave(options = {}) {
 
   setPage('Миксы', waveSubtitle())
 
+  const needsFresh = Boolean(state.waveNeedsRefresh)
+  state.waveNeedsRefresh = false
+
   if (state.wave.length) {
     renderWave()
-    if (Date.now() - state.waveAt > 20 * 60 * 1000) syncWave({ silent: true })
+    if (needsFresh) {
+      await syncWave({ force: true, silent: true })
+    } else if (Date.now() - state.waveAt > 20 * 60 * 1000) {
+      syncWave({ silent: true })
+    }
   } else if (state.waveLoaded) {
     renderWaveEmpty('')
   } else {
@@ -2186,13 +2230,15 @@ async function syncWave(options = {}) {
   const userId = state.account.id
 
   try {
-    const result = await api.wave({ userId, force })
+    const result = await api.wave({ userId, force, recentIds: readMixHistory() })
     if (!state.account || String(state.account.id) !== String(userId)) return
     state.wave = (result && result.tracks) || []
     state.waveSeeds = (result && result.seeds) || []
     state.waveTotalLikes = (result && result.totalLikes) || 0
     state.waveAt = Date.now()
     state.waveLoaded = true
+    state.waveNeedsRefresh = false
+    if (result && !result.fromCache) rememberMixHistory(state.wave)
     writeWaveCache()
     renderWaveCta()
 
@@ -2211,8 +2257,11 @@ async function syncWave(options = {}) {
     }
   } catch (err) {
     state.waveLoaded = true
+    state.waveNeedsRefresh = false
     if (!silent) showToast('Миксы: ' + ((err && err.message) || 'не удалось собрать'))
-    if (state.view === 'wave') renderWaveEmpty((err && err.message) || '')
+    if (state.view === 'wave' && !state.wave.length) {
+      renderWaveEmpty((err && err.message) || '')
+    }
   } finally {
     state.waveLoading = false
     els.waveRefresh.disabled = false
@@ -7170,6 +7219,7 @@ async function loadAccount() {
     state.waveTotalLikes = cachedWave.totalLikes || 0
     state.waveAt = cachedWave.at || 0
     state.waveLoaded = true
+    state.waveNeedsRefresh = state.wave.length > 0
   }
 
   renderAccountChip()
