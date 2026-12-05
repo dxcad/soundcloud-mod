@@ -5182,6 +5182,12 @@ body.compact .lyrics-line.active {
   padding-bottom: 8px;
 }
 
+.playlist-loading-hint {
+  margin: 16px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
 @media (max-width: 720px) {
   .playlist-hero,
   .playlist-page-loading .playlist-hero-sk {

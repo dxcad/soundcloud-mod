@@ -2384,6 +2384,74 @@ function normalizePlaylistCollection(data) {
     .filter(Boolean)
 }
 
+const PLAYLIST_HYDRATE_CHUNK = 50
+const PLAYLIST_HYDRATE_CONCURRENCY = 4
+
+function playlistRawTrack(item) {
+  if (!item) return null
+  return item.track || item
+}
+
+function playlistTrackNeedsHydration(item) {
+  const track = playlistRawTrack(item)
+  return Boolean(track && track.id && (!track.title || !track.user))
+}
+
+// Массив /tracks?ids= возвращает полные объекты, но порядок в ответе не
+// гарантирован. Складываем их в Map и потом восстанавливаем порядок плейлиста.
+async function fetchPlaylistTracksByIds(ids) {
+  const unique = [...new Set(ids.map((id) => String(id)))]
+  const chunks = []
+  for (let i = 0; i < unique.length; i += PLAYLIST_HYDRATE_CHUNK) {
+    chunks.push(unique.slice(i, i + PLAYLIST_HYDRATE_CHUNK))
+  }
+
+  const found = new Map()
+  let cursor = 0
+
+  const runChunk = async (chunk) => {
+    const query = chunk.map((id) => encodeURIComponent(id)).join(',')
+    let data
+    if (accountToken()) {
+      try {
+        data = await apiAuth(`/tracks?ids=${query}`)
+      } catch {
+        data = await apiGet(`/tracks?ids=${query}`)
+      }
+    } else {
+      data = await apiGet(`/tracks?ids=${query}`)
+    }
+
+    const list = Array.isArray(data)
+      ? data
+      : data && Array.isArray(data.collection)
+        ? data.collection
+        : []
+    for (const track of list) {
+      if (track && track.id) found.set(String(track.id), track)
+    }
+  }
+
+  const worker = async () => {
+    while (cursor < chunks.length) {
+      const chunk = chunks[cursor]
+      cursor += 1
+      try {
+        await runChunk(chunk)
+      } catch (err) {
+        console.error(
+          'Не удалось дозагрузить треки плейлиста:',
+          err && err.message ? err.message : err,
+        )
+      }
+    }
+  }
+
+  const workers = Math.min(PLAYLIST_HYDRATE_CONCURRENCY, chunks.length)
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+  return found
+}
+
 async function getPlaylistData(playlistId) {
   const id = Number(playlistId)
   if (!id) throw new Error('Не выбран плейлист')
@@ -2402,8 +2470,21 @@ async function getPlaylistData(playlistId) {
   const playlist = mapPlaylist(data)
   if (!playlist) throw new Error('Плейлист не найден')
 
-  const tracks = (data.tracks || [])
-    .map((item) => mapTrack(item && item.track ? item.track : item))
+  const rawTracks = Array.isArray(data.tracks) ? data.tracks.slice() : []
+  const missingIds = rawTracks
+    .filter((item) => playlistTrackNeedsHydration(item))
+    .map((item) => playlistRawTrack(item).id)
+
+  const hydrated = missingIds.length
+    ? await fetchPlaylistTracksByIds(missingIds)
+    : new Map()
+
+  const tracks = rawTracks
+    .map((item) => {
+      const raw = playlistRawTrack(item)
+      if (!raw || !raw.id) return null
+      return mapTrack(hydrated.get(String(raw.id)) || raw)
+    })
     .filter(Boolean)
 
   return { playlist, tracks }

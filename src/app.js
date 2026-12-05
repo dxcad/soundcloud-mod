@@ -3576,7 +3576,7 @@ async function showPlaylist(playlistId, options = {}) {
   els.hero.hidden = true
   els.results.hidden = false
   els.pageBack.hidden = false
-  setPage('Плейлист', 'Загрузка…')
+  setPage('Плейлист', 'Загружаю треки…')
   renderPlaylistLoading()
 
   try {
@@ -3630,7 +3630,8 @@ function renderPlaylistLoading() {
         '<div class="sk line" style="width:42px"></div>' +
         '</div>'
       )
-    }).join('')
+    }).join('') +
+    '<p class="playlist-loading-hint">Загружаю треки плейлиста…</p>'
   els.results.appendChild(page)
 }
 
