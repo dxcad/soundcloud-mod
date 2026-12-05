@@ -145,6 +145,7 @@ const SETTINGS_DEFAULTS = {
   launchAtLogin: false,
   autoplayNext: true,
   repeat: false,
+  shuffle: false,
   seekStep: 5,
   quality: 'high',
   discordEnabled: true,
@@ -376,6 +377,7 @@ function sanitizeSettings(patch = {}) {
     'launchAtLogin',
     'autoplayNext',
     'repeat',
+    'shuffle',
     'discordEnabled',
     'discordShowProgress',
     'discordShowButtons',
@@ -3333,6 +3335,56 @@ async function buildMyWave(userId, force = false, recentIds = new Set()) {
   return data
 }
 
+function isEncryptedTranscoding(item) {
+  return /encrypted/i.test(String(item && item.format && item.format.protocol))
+}
+
+function goPlusStreamError() {
+  const err = new Error('Трек доступен только в SoundCloud Go+')
+  err.status = 403
+  err.goPlus = true
+  return err
+}
+
+// SoundCloud отдаёт полные транскодинги только авторизованному запросу:
+// публичный /tracks/:id может вернуть policy SNIP и одни DRM-потоки даже
+// при активной подписке. Поэтому данные трека и поток запрашиваем с OAuth,
+// а публичный вариант оставляем запасным на случай истёкшего токена.
+async function fetchFreshTrack(trackId) {
+  const token = accountToken()
+  if (!token) {
+    // Шифрованный токен есть, но расшифровать его не удалось (например,
+    // профиль перенесён с другого компьютера). Это не отсутствие подписки,
+    // а истёкшая сессия — предложим войти заново.
+    const authExpired = Boolean(config.account && config.account.tokenEnc)
+    return { track: await apiGet(`/tracks/${trackId}`), token: '', authExpired }
+  }
+
+  try {
+    return { track: await apiAuth(`/tracks/${trackId}`), token, authExpired: false }
+  } catch (err) {
+    if (err.status === 401) {
+      const track = await apiGet(`/tracks/${trackId}`)
+      return { track, token: '', authExpired: true }
+    }
+    if (err.status === 403) throw goPlusStreamError()
+    throw err
+  }
+}
+
+async function fetchTranscoding(pathOrUrl, token) {
+  if (!token) return apiGet(pathOrUrl)
+
+  try {
+    return await apiAuth(pathOrUrl)
+  } catch (err) {
+    if (err.status !== 401 && err.status !== 403) throw err
+    // Токен мог не подойти конкретному CDN-запросу; пробуем публично.
+    // Решение о Go+ принимаем по policy трека, а не по одному этому коду.
+    return apiGet(pathOrUrl)
+  }
+}
+
 function scoreTranscoding(item) {
   const format = (item && item.format) || {}
   const protocol = String(format.protocol || '')
@@ -3360,7 +3412,7 @@ function parseBitrate(url) {
 }
 
 async function getStream(trackId, quality = 'high', options = {}) {
-  const track = await apiGet(`/tracks/${trackId}`)
+  const { track, token, authExpired } = await fetchFreshTrack(trackId)
   if (!track || !track.media) throw new Error('Трек недоступен')
 
   if (track.policy === 'BLOCK') {
@@ -3371,9 +3423,18 @@ async function getStream(trackId, quality = 'high', options = {}) {
   }
 
   const all = track.media.transcodings || []
-  const hasEncryptedOnly =
-    all.length > 0 &&
-    all.every((item) => /encrypted/i.test(String(item.format && item.format.protocol)))
+  const encryptedOnly = all.length > 0 && all.every(isEncryptedTranscoding)
+  const goPlusPolicy = track.policy === 'SNIP'
+
+  // Токен был, но SoundCloud его не принял. Не выдаём это за отсутствие
+  // подписки и не запускаем 30-секундное превью вместо полного трека.
+  if (authExpired && (goPlusPolicy || encryptedOnly)) {
+    throw new Error('Сессия SoundCloud истекла — войди в аккаунт заново')
+  }
+
+  // Подписка уже подтверждена токеном, но сервер всё равно отдал превью
+  // или только DRM-потоки — вот теперь это действительно Go+.
+  if (token && (goPlusPolicy || encryptedOnly)) throw goPlusStreamError()
 
   const preferred =
     options.protocol === 'hls' || options.protocol === 'progressive'
@@ -3390,13 +3451,13 @@ async function getStream(trackId, quality = 'high', options = {}) {
     .sort((a, b) => b.score - a.score)
 
   if (!transcodings.length) {
+    if (authExpired && (goPlusPolicy || encryptedOnly)) {
+      throw new Error('Сессия SoundCloud истекла — войди в аккаунт заново')
+    }
+    if (goPlusPolicy || encryptedOnly) throw goPlusStreamError()
     if (preferred === 'hls') throw new Error('HLS-поток для трека недоступен')
     if (preferred === 'progressive') throw new Error('MP3-поток для трека недоступен')
-    throw new Error(
-      hasEncryptedOnly
-        ? 'Трек доступен только в SoundCloud Go+'
-        : 'Нет доступных потоков для этого трека',
-    )
+    throw new Error('Нет доступных потоков для этого трека')
   }
 
   // SoundCloud иногда отдаёт 404 на конкретный транскодинг — пробуем по очереди.
@@ -3408,7 +3469,7 @@ async function getStream(trackId, quality = 'high', options = {}) {
 
   for (const entry of wanted) {
     try {
-      const media = await apiGet(entry.item.url)
+      const media = await fetchTranscoding(entry.item.url, token)
       if (!media || !media.url) throw new Error('пустой ответ')
 
       const bitrate = parseBitrate(media.url)
@@ -3427,6 +3488,9 @@ async function getStream(trackId, quality = 'high', options = {}) {
   }
 
   if (!best) {
+    if (goPlusPolicy || encryptedOnly) throw goPlusStreamError()
+    if (authExpired) throw new Error('Сессия SoundCloud истекла — войди в аккаунт заново')
+    if (token && lastError && lastError.status === 403) throw goPlusStreamError()
     throw new Error(
       'SoundCloud не отдал поток' +
         (lastError && lastError.status ? ` (HTTP ${lastError.status})` : '') +

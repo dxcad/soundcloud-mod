@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.6.5 — 5 декабря 2026
+
+### Русский
+
+#### SoundCloud Go+
+
+- Треки, доступные по подписке SoundCloud Go+, теперь запрашиваются с OAuth-токеном аккаунта: авторизованный сервер отдаёт полные HLS/MP3-потоки вместо превью и DRM-заглушек.
+- Ошибка «Трек доступен только в SoundCloud Go+» появляется только после ответа сервера с `policy: SNIP` или HTTP 403. Если подписка активна, трек запускается.
+- Если токен истёк, приложение предлагает войти заново, а не сообщает об отсутствии подписки.
+- HLS воспроизводится через `hls.js` для `audio/mp4` и `audio/mpeg`.
+
+#### Плеер
+
+- Перемешивание очереди: кнопка в плеере, «Перемешать» в лайках и сохранение настройки.
+- Улучшен визуализатор: три режима, HLS/процедурный fallback, ограничение 30 FPS и остановка на паузе и в скрытом окне.
+
+### English
+
+#### SoundCloud Go+
+
+- Tracks available with SoundCloud Go+ are now resolved with the account OAuth token: the authenticated server returns full HLS/MP3 streams instead of previews and DRM-only placeholders.
+- The “Track is available only in SoundCloud Go+” error now appears only after the server responds with `policy: SNIP` or HTTP 403. With an active subscription the track plays.
+- If the token has expired, the app asks you to sign in again instead of reporting a missing subscription.
+- HLS playback via `hls.js` supports `audio/mp4` and `audio/mpeg`.
+
+#### Player
+
+- Queue shuffling: player button, “Shuffle” in likes and a persisted setting.
+- Improved visualizer: three modes, HLS/procedural fallback, 30 FPS cap and stop on pause or when the window is hidden.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.5.exe` · `SoundCloud Mod-Portable-1.6.5.exe`
+
 ## 1.6.4 — 5 декабря 2026
 
 ### Русский

@@ -34,6 +34,7 @@ const els = {
   playerViz: $('#playerViz'),
   vizBars: $('#vizBars'),
 
+  lyricsCover: $('#lyricsCover'),
   cover: $('#cover'),
   coverImg: $('#coverImg'),
   coverPlaceholder: $('#cover .cover-ph'),
@@ -46,6 +47,7 @@ const els = {
   cur: $('#cur'),
   dur: $('#dur'),
   vol: $('#vol'),
+  shuffle: $('#shuffleBtn'),
   repeat: $('#repeatBtn'),
   likeBtn: $('#likeBtn'),
   lyricsBtn: $('#lyricsBtn'),
@@ -200,6 +202,8 @@ const ICON = {
     '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="currentColor"/><path d="m8.4 12.4 2.5 2.4 4.7-5.2" fill="none" stroke="var(--bg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   close:
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+  shuffle:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3.4c1.2 0 2.3.6 3 1.5l5.2 7c.7.9 1.8 1.5 3 1.5H21"/><path d="m18 4 3 3-3 3"/><path d="M3 17h3.4c1.2 0 2.3-.6 3-1.5l1.2-1.6"/><path d="m14.4 10.1 1.2-1.6c.7-.9 1.8-1.5 3-1.5H21"/><path d="m18 14 3 3-3 3"/></svg>',
 }
 
 const GENRES = ['Phonk', 'Lo-fi', 'Techno', 'House', 'Hip-Hop', 'Ambient', 'Drum & Bass', 'Jazz']
@@ -233,6 +237,7 @@ const SETTINGS_DEFAULTS = {
   launchAtLogin: false,
   autoplayNext: true,
   repeat: false,
+  shuffle: false,
   seekStep: 5,
   quality: 'high',
   discordEnabled: true,
@@ -493,6 +498,8 @@ let vizValues = []
 let vizBass = 0
 let vizBlocked = false
 let vizCorsBlocked = false
+let vizZeroSince = 0
+let vizSpectrum = []
 let lastStreamUrl = ''
 let streamSession = null
 let streamWatchdog = 0
@@ -517,6 +524,18 @@ const ytPlayer = {
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
+}
+
+// Фишер–Йетс: возвращает перемешанную копию, не меняя исходный список.
+function shuffleArray(items) {
+  const list = Array.isArray(items) ? items.slice() : []
+  for (let i = list.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const item = list[i]
+    list[i] = list[j]
+    list[j] = item
+  }
+  return list
 }
 
 function esc(value) {
@@ -2188,6 +2207,24 @@ function renderLibraryTracks(host) {
   state.queue = tracks.slice()
 
   const fragment = document.createDocumentFragment()
+  const toolbar = document.createElement('div')
+  toolbar.className = 'library-toolbar'
+  const toolbarInfo = document.createElement('div')
+  toolbarInfo.className = 'library-toolbar-info'
+  toolbarInfo.innerHTML =
+    '<h3>Лайкнутые треки</h3>' +
+    `<span>${fmtCount(tracks.length)} ${plural(tracks.length, 'трек', 'трека', 'треков')}</span>`
+  toolbar.appendChild(toolbarInfo)
+  const shuffleButton = document.createElement('button')
+  shuffleButton.type = 'button'
+  shuffleButton.className = 'btn primary library-shuffle'
+  shuffleButton.innerHTML = ICON.shuffle + '<span>Перемешать</span>'
+  shuffleButton.disabled = tracks.length < 2
+  shuffleButton.title = 'Перемешать все лайкнутые треки и начать воспроизведение'
+  shuffleButton.addEventListener('click', startLikedShuffle)
+  toolbar.appendChild(shuffleButton)
+  fragment.appendChild(toolbar)
+
   const rows = document.createElement('div')
   rows.className = 'list'
   fragment.appendChild(rows)
@@ -2204,6 +2241,20 @@ function renderLibraryTracks(host) {
   host.replaceChildren(fragment)
   mountLazyList(rows, tracks, (track, index) => makeRow(track, index), { key: 'likes' })
   markRows()
+}
+
+function startLikedShuffle() {
+  const tracks = shuffleArray(state.likes)
+  if (!tracks.length) return
+
+  state.likes = tracks
+  state.qi = -1
+  renderLibraryContent()
+  if (!state.settings.shuffle) saveSettings({ shuffle: true })
+  playIndex(0)
+  showToast(
+    `Перемешано: ${fmtCount(tracks.length)} ${plural(tracks.length, 'трек', 'трека', 'треков')}`,
+  )
 }
 
 function renderLikesEmpty(message, host = els.results) {
@@ -3846,16 +3897,9 @@ function renderPlaylist() {
 }
 
 function startPlaylist(shuffle) {
-  const tracks = state.playlistTracks.slice()
+  let tracks = state.playlistTracks.slice()
   if (!tracks.length) return
-  if (shuffle) {
-    for (let i = tracks.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1))
-      const item = tracks[i]
-      tracks[i] = tracks[j]
-      tracks[j] = item
-    }
-  }
+  if (shuffle) tracks = shuffleArray(tracks)
   state.queue = tracks
   playIndex(0)
 }
@@ -4714,7 +4758,8 @@ function makeRow(track, index) {
 
   row.addEventListener('click', (event) => {
     if (event.target.closest('.artist-link')) return
-    playIndex(index)
+    const queueIndex = state.queue[index] === track ? index : state.queue.indexOf(track)
+    playIndex(queueIndex >= 0 ? queueIndex : index)
   })
 
   return row
@@ -5315,10 +5360,14 @@ function onPlayError(err) {
 
 /* ---------------------------------------------------- аудио-визуализатор */
 
+const VIZ_BAR_COUNT = 48
+const VIZ_FRAME_INTERVAL = 1000 / 30
+const VIZ_ZERO_GRACE = 700
+
 function buildVizBars() {
   if (!els.vizBars || vizBars.length) return
   const fragment = document.createDocumentFragment()
-  for (let i = 0; i < 48; i++) {
+  for (let i = 0; i < VIZ_BAR_COUNT; i++) {
     const bar = document.createElement('i')
     bar.style.transform = 'scaleY(0.04)'
     fragment.appendChild(bar)
@@ -5326,11 +5375,29 @@ function buildVizBars() {
   els.vizBars.replaceChildren(fragment)
   vizBars = Array.from(els.vizBars.children)
   vizValues = new Array(vizBars.length).fill(0)
+  vizSpectrum = new Float32Array(vizBars.length)
+}
+
+function pulseTargets() {
+  return [els.cover, els.lyricsCover].filter(Boolean)
+}
+
+function resumeAudioContext() {
+  if (!audioCtx || audioCtx.state === 'running') return
+  try {
+    const resumed = audioCtx.resume()
+    if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
+  } catch {}
 }
 
 function ensureAudioGraph() {
+  // MediaElementSource создаётся ровно один раз за жизнь страницы: повторный
+  // createMediaElementSource для того же <audio> выбрасывает исключение.
+  if (audioSource) {
+    resumeAudioContext()
+    return Boolean(audioAnalyser)
+  }
   if (vizBlocked) return false
-  if (audioCtx && audioAnalyser) return true
 
   try {
     const AudioCtor = window.AudioContext || window.webkitAudioContext
@@ -5339,35 +5406,43 @@ function ensureAudioGraph() {
       return false
     }
 
-    audioCtx = new AudioCtor()
-    audioAnalyser = audioCtx.createAnalyser()
-    audioAnalyser.fftSize = 256
-    audioAnalyser.smoothingTimeConstant = 0.82
+    if (!audioCtx) audioCtx = new AudioCtor()
+    if (!audioAnalyser) {
+      audioAnalyser = audioCtx.createAnalyser()
+      audioAnalyser.fftSize = 256
+      audioAnalyser.smoothingTimeConstant = 0.82
+      audioFreqData = new Uint8Array(audioAnalyser.frequencyBinCount)
+    }
+
     audioSource = audioCtx.createMediaElementSource(audio)
-    audioFreqData = new Uint8Array(audioAnalyser.frequencyBinCount)
     audioSource.connect(audioAnalyser)
     audioAnalyser.connect(audioCtx.destination)
-
-    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+    resumeAudioContext()
     return true
   } catch {
     vizBlocked = true
+    // Если источник уже успел создаться, звук нельзя оставлять без выхода.
     try {
       if (audioSource && audioCtx) audioSource.connect(audioCtx.destination)
     } catch {}
-    audioCtx = null
-    audioAnalyser = null
-    audioSource = null
-    audioFreqData = null
     return false
   }
 }
 
 function primeVisualizer() {
   if (customizer.visualizer === 'off') return
-  if (!ensureAudioGraph()) return
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {})
+  if (!isYouTubeTrack(state.track)) ensureAudioGraph()
+  else resumeAudioContext()
   syncVisualizerLoop()
+}
+
+function resetPulseVisuals() {
+  vizBass = 0
+  for (const target of pulseTargets()) {
+    target.style.setProperty('--bass-level', '0')
+    target.style.setProperty('--bass-scale', '1')
+    target.style.removeProperty('box-shadow')
+  }
 }
 
 function resetVisualizer() {
@@ -5375,19 +5450,60 @@ function resetVisualizer() {
     bar.style.transform = 'scaleY(0.04)'
   })
   vizValues.fill(0)
-  vizBass = 0
-  if (els.cover) {
-    els.cover.style.setProperty('--bass-level', '0')
-    els.cover.style.setProperty('--bass-scale', '1')
+  if (vizSpectrum.length) vizSpectrum.fill(0)
+  resetPulseVisuals()
+}
+
+// Анализатор отдаёт одни нули, если поток не разрешает CORS (частая ситуация
+// у CDN и у YouTube). Тогда включаем плавный процедурный спектр — он не
+// зависит от аудиоданных и гарантированно двигает визуализатор.
+function analyserHasSignal(timestamp) {
+  if (!audioAnalyser || !audioFreqData || vizBlocked || isYouTubeTrack(state.track)) {
+    return false
+  }
+
+  audioAnalyser.getByteFrequencyData(audioFreqData)
+  let sum = 0
+  for (let i = 0; i < audioFreqData.length; i++) sum += audioFreqData[i]
+
+  if (sum > 0) {
+    vizZeroSince = 0
+    if (vizCorsBlocked) {
+      vizCorsBlocked = false
+      updateVizStatus()
+    }
+    return true
+  }
+
+  if (!vizZeroSince) vizZeroSince = timestamp
+  if (!vizCorsBlocked && timestamp - vizZeroSince >= VIZ_ZERO_GRACE) {
+    vizCorsBlocked = true
+    updateVizStatus()
+  }
+  return false
+}
+
+function proceduralSpectrum(timestamp) {
+  const t = timestamp / 1000
+  const kick = 0.5 + 0.5 * Math.sin(t * 7.1)
+  const sway = 0.5 + 0.5 * Math.sin(t * 3.55 + 1.2)
+  const count = vizSpectrum.length
+
+  for (let i = 0; i < count; i++) {
+    const x = count === 1 ? 0 : i / (count - 1)
+    const low = Math.exp(-x * 7.4) * (0.46 + 0.5 * kick)
+    const mid = Math.exp(-((x - 0.36) ** 2) * 10.5) * (0.24 + 0.18 * sway)
+    const high =
+      Math.exp(-((x - 0.8) ** 2) * 24) *
+      (0.08 + 0.07 * (0.5 + 0.5 * Math.sin(t * 9.2 + x * 20)))
+    const ripple = 0.03 * Math.sin(t * 12 + i * 0.85)
+    vizSpectrum[i] = clamp(low * 0.95 + mid + high + ripple, 0.02, 1)
   }
 }
 
-function updateVisualizerBars() {
-  if (!audioAnalyser || !audioFreqData) return
-  audioAnalyser.getByteFrequencyData(audioFreqData)
-
-  const count = vizBars.length
-  if (!count) return
+function sampleAnalyserSpectrum() {
+  const count = vizSpectrum.length
+  if (!count || !audioFreqData) return
   const usable = Math.max(8, Math.floor(audioFreqData.length * 0.72))
 
   for (let i = 0; i < count; i++) {
@@ -5396,39 +5512,56 @@ function updateVisualizerBars() {
     let sum = 0
     for (let j = from; j < to && j < audioFreqData.length; j++) sum += audioFreqData[j]
     const value = sum / Math.max(1, to - from) / 255
-    const target = 0.03 + Math.pow(value, 0.86) * 0.97
+    vizSpectrum[i] = Math.pow(value, 0.9)
+  }
+}
+
+function smoothSpectrum() {
+  const count = vizBars.length
+  if (!count) return
+
+  for (let i = 0; i < count; i++) {
+    const target = 0.03 + (vizSpectrum[i] || 0) * 0.97
     const previous = vizValues[i] || 0
-    const next = previous + (target - previous) * 0.34
-    vizValues[i] = next
-    vizBars[i].style.transform = `scaleY(${next.toFixed(3)})`
+    vizValues[i] = previous + (target - previous) * 0.36
   }
-}
 
-function updateVisualizerPulse() {
-  if (!audioAnalyser || !audioFreqData) return
-  audioAnalyser.getByteFrequencyData(audioFreqData)
-
-  const bins = Math.min(12, audioFreqData.length)
+  const bassBars = Math.min(5, count)
   let sum = 0
-  for (let i = 0; i < bins; i++) sum += audioFreqData[i]
-  const level = sum / Math.max(1, bins) / 255
-  vizBass += (level - vizBass) * 0.26
+  for (let i = 0; i < bassBars; i++) sum += vizSpectrum[i] || 0
+  const bass = clamp(sum / Math.max(1, bassBars), 0, 1)
+  vizBass += (bass - vizBass) * 0.32
+}
 
-  if (els.cover) {
-    els.cover.style.setProperty('--bass-level', vizBass.toFixed(3))
-    els.cover.style.setProperty('--bass-scale', (1 + vizBass * 0.14).toFixed(3))
+function paintVisualizerBars() {
+  for (let i = 0; i < vizBars.length; i++) {
+    vizBars[i].style.transform = `scaleY(${Math.max(0.04, vizValues[i] || 0).toFixed(3)})`
   }
 }
 
-const VIZ_FRAME_INTERVAL = 1000 / 30
+function paintVisualizerPulse() {
+  const level = vizBass.toFixed(3)
+  const scale = (1 + vizBass * 0.12).toFixed(3)
+  for (const target of pulseTargets()) {
+    target.style.setProperty('--bass-level', level)
+    target.style.setProperty('--bass-scale', scale)
+  }
+}
+
+function visualizerPlaying() {
+  if (!state.track) return false
+  if (isYouTubeTrack(state.track)) {
+    return Boolean(ytPlayer.playing) && !ytPlayer.ended && !ytPlayer.failed
+  }
+  return !audio.paused && !audio.ended
+}
 
 function visualizerActive() {
   return (
     customizer.visualizer !== 'off' &&
     !state.settings.reduceMotion &&
-    Boolean(audioAnalyser) &&
-    !audio.paused &&
-    !document.hidden
+    !document.hidden &&
+    visualizerPlaying()
   )
 }
 
@@ -5445,8 +5578,12 @@ function visualizerFrame(timestamp) {
   }
   vizLastFrame = timestamp
 
-  if (customizer.visualizer === 'bars') updateVisualizerBars()
-  else updateVisualizerPulse()
+  if (analyserHasSignal(timestamp)) sampleAnalyserSpectrum()
+  else proceduralSpectrum(timestamp)
+  smoothSpectrum()
+
+  if (customizer.visualizer === 'bars') paintVisualizerBars()
+  else paintVisualizerPulse()
 
   vizRaf = requestAnimationFrame(visualizerFrame)
 }
@@ -5455,7 +5592,10 @@ function visualizerFrame(timestamp) {
 // скрытом окне / reduced motion — останавливается и сбрасывает полосы.
 function syncVisualizerLoop() {
   if (visualizerActive()) {
-    if (!vizRaf) vizRaf = requestAnimationFrame(visualizerFrame)
+    if (!vizRaf) {
+      vizLastFrame = 0
+      vizRaf = requestAnimationFrame(visualizerFrame)
+    }
   } else {
     if (vizRaf) cancelAnimationFrame(vizRaf)
     vizRaf = 0
@@ -5464,7 +5604,18 @@ function syncVisualizerLoop() {
 }
 
 function syncVisualizerMode() {
-  if (customizer.visualizer !== 'off' && state.track) primeVisualizer()
+  if (customizer.visualizer !== 'off' && state.track && !isYouTubeTrack(state.track)) {
+    ensureAudioGraph()
+  }
+
+  if (customizer.visualizer !== 'bars') {
+    vizBars.forEach((bar) => {
+      bar.style.transform = 'scaleY(0.04)'
+    })
+    vizValues.fill(0)
+  }
+  if (customizer.visualizer !== 'pulse') resetPulseVisuals()
+
   syncVisualizerLoop()
   updateVizStatus()
 }
@@ -5477,17 +5628,21 @@ function updateVizStatus() {
   }
 
   els.vizStatus.hidden = false
-  if (vizBlocked) {
-    els.vizStatus.textContent = 'AudioContext недоступен — визуализатор работает в безопасном режиме.'
-  } else if (state.settings.reduceMotion) {
+  if (state.settings.reduceMotion) {
     els.vizStatus.textContent = 'Анимация отключена настройкой «Меньше анимаций».'
-  } else if (vizCorsBlocked) {
-    els.vizStatus.textContent =
-      'Поток не отдаёт аудиоданные (CORS). Визуализатор работает в безопасном режиме.'
   } else if (!state.track) {
     els.vizStatus.textContent = 'Включи трек, чтобы визуализатор начал работать.'
-  } else if (audio.paused) {
+  } else if (!visualizerPlaying()) {
     els.vizStatus.textContent = 'Визуализатор включится при воспроизведении.'
+  } else if (vizBlocked) {
+    els.vizStatus.textContent =
+      'AudioContext недоступен — включён плавный процедурный визуализатор.'
+  } else if (vizCorsBlocked) {
+    els.vizStatus.textContent =
+      'Поток не отдаёт аудиоданные (CORS) — включён плавный процедурный визуализатор.'
+  } else if (isYouTubeTrack(state.track)) {
+    els.vizStatus.textContent =
+      'YouTube не отдаёт частоты — включён плавный процедурный визуализатор.'
   } else {
     els.vizStatus.textContent =
       customizer.visualizer === 'bars' ? 'Эквалайзер активен.' : 'Пульсация басов активна.'
@@ -5585,6 +5740,10 @@ async function loadStreamAttempt(session, options) {
     }
     if (/Нет доступных потоков/i.test(message)) {
       failPlayback(session, 'Для этого трека нет доступного аудиопотока')
+      return
+    }
+    if (/Сессия SoundCloud истекла/i.test(message)) {
+      failPlayback(session, 'Сессия SoundCloud истекла — войди в аккаунт заново')
       return
     }
 
@@ -5901,9 +6060,11 @@ function onYouTubeError(code) {
 
 async function startTrack(track) {
   ++playToken
+  state.track = track
+  vizZeroSince = 0
+  vizCorsBlocked = false
   if (!isYouTubeTrack(track) && customizer.visualizer !== 'off') primeVisualizer()
 
-  state.track = track
   state.duration = track.duration || 0
   state.playing = false
   els.likeBtn.disabled = false
@@ -7136,6 +7297,10 @@ function applySettingsToUi() {
   applyCurrentAccent()
 
   els.repeat.classList.toggle('active', Boolean(settings.repeat))
+  if (els.shuffle) {
+    els.shuffle.classList.toggle('active', Boolean(settings.shuffle))
+    els.shuffle.setAttribute('aria-pressed', settings.shuffle ? 'true' : 'false')
+  }
 
   $$('.theme-card', els.themeGrid).forEach((card) => {
     card.classList.toggle('active', card.dataset.theme === settings.theme)
@@ -7690,6 +7855,7 @@ function wireAudio() {
       playNext(true)
     } else {
       els.play.innerHTML = ICON.play
+      setPlayingState(false)
     }
   })
 
@@ -7707,6 +7873,20 @@ function wireControls() {
     saveSettings({ repeat: value })
     showToast(value ? 'Повтор включён' : 'Повтор выключен')
   })
+
+  if (els.shuffle) {
+    els.shuffle.addEventListener('click', () => {
+      const enabled = !state.settings.shuffle
+      if (enabled && state.queue.length > 1) {
+        const current = state.queue[state.qi] || null
+        const rest = state.queue.filter((_, index) => index !== state.qi)
+        state.queue = current ? [current, ...shuffleArray(rest)] : shuffleArray(rest)
+        state.qi = current ? 0 : -1
+      }
+      saveSettings({ shuffle: enabled })
+      showToast(enabled ? 'Перемешивание включено' : 'Перемешивание выключено')
+    })
+  }
 
   els.vol.addEventListener('input', () => {
     state.volume = clamp(Number(els.vol.value), 0, 1)
