@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.6.4 — 5 декабря 2026
+
+### Русский
+
+#### Стабильность и производительность
+
+- Кеш профилей и артистов, а также плейлистов теперь живёт 5 минут, кеш текстов песен — 10 минут: повторное открытие страниц и караоке не создаёт лишних запросов.
+- Кеш профилей сбрасывается после лайков, лайков плейлистов, подписок, репостов и смены аккаунта, поэтому флаги «нравится» и «подписан» не устаревают.
+- Параллельные запросы `client_id` объединяются в один скрейп; поиск игнорирует устаревшие ответы, а переход на другую страницу отменяет ожидающий поиск.
+- Синхронизация лайков и библиотеки проверяет аккаунт после каждого запроса — данные старого профиля не попадут в новый.
+- Discord RPC и проверка обновлений запускаются после появления окна и больше не задерживают первый кадр интерфейса.
+- Обложки и аватары в списках загружаются лениво с `decoding="async"`; фоновые эффекты и визуализатор по-прежнему ограничены 30 FPS и полностью останавливаются при выключении или скрытии окна.
+- Убраны неиспользуемый код, дубли CSS и отладочные логи; интерфейс профиля полностью переведён на русский.
+- Проверены догрузка треков плейлиста (больше 5), синхронизация лайков плейлистов, караоке, миксы без повторов и обложки Discord RPC.
+
+### English
+
+#### Stability and performance
+
+- Profiles and artists as well as playlists are now cached for 5 minutes, lyrics for 10 minutes; revisiting pages and karaoke no longer creates redundant requests.
+- The profile cache is invalidated after track likes, playlist likes, follows, reposts and account changes, so liked/following flags stay fresh.
+- Concurrent `client_id` requests share a single scrape; search ignores stale responses, and navigating away cancels a pending search.
+- Likes and library sync re-check the account after every request, so data from a previous profile cannot leak into a new one.
+- Discord RPC and update checks start after the window appears and no longer delay the first frame.
+- List covers and avatars load lazily with `decoding="async"`; background effects and the visualizer remain capped at 30 FPS and stop completely when disabled or hidden.
+- Removed dead code, duplicate CSS and leftover debug logs; the profile UI is fully localized to Russian.
+- Verified playlist track hydration (more than 5 tracks), playlist-like sync, karaoke, Mixes without repeats and Discord RPC covers.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.4.exe` · `SoundCloud Mod-Portable-1.6.4.exe`
+
 ## 1.6.3 — 5 декабря 2026
 
 ### Русский

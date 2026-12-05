@@ -387,6 +387,7 @@ const state = {
   settingsSection: 'appearance',
   rpc: null,
   view: 'home',
+  searchPending: 0,
   account: null,
   likes: [],
   likesAt: 0,
@@ -437,7 +438,6 @@ const state = {
   playlist: null,
   playlistId: '',
   playlistTracks: [],
-  playlistLoading: false,
   profileSheet: null,
   pendingSeek: null,
   lyricsOpen: false,
@@ -461,6 +461,7 @@ let hls = null
 let playToken = 0
 let likeToken = 0
 let lyricsToken = 0
+let searchToken = 0
 let lyricsLineEls = []
 const lyricsCache = new Map()
 let lyricsLocalCache = null
@@ -627,7 +628,7 @@ function avatarMarkup(user, className) {
   return (
     `<span class="${className}">` +
     (user && user.avatar
-      ? `<img src="${esc(user.avatar)}" alt="" loading="lazy" />`
+      ? `<img src="${esc(user.avatar)}" alt="" loading="lazy" decoding="async" />`
       : letter) +
     '</span>'
   )
@@ -637,7 +638,7 @@ function coverMarkupSmall(track, className) {
   return (
     `<span class="${className}">` +
     (track && track.artwork
-      ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" />`
+      ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" decoding="async" />`
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" /></svg>') +
     '</span>'
   )
@@ -659,7 +660,7 @@ function profileWaveMarkup(track) {
   }
 
   return (
-    `<div class="pf-wave" data-track="${esc(track.id)}" role="slider" tabindex="0" aria-label="Seek">` +
+    `<div class="pf-wave" data-track="${esc(track.id)}" role="slider" tabindex="0" aria-label="Перемотка">` +
     `<div class="pf-wave-bars pf-wave-base">${base}</div>` +
     `<div class="pf-wave-bars pf-wave-fill">${fill}</div>` +
     '</div>'
@@ -1644,7 +1645,7 @@ function writeRecent(list) {
 
 function coverMarkup(track) {
   return track.artwork
-    ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" />`
+    ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" decoding="async" />`
     : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" /></svg>'
 }
 
@@ -1834,7 +1835,7 @@ function renderAccountChip() {
     els.accountName.textContent = account.username || account.name || 'Аккаунт'
     els.accountBtn.title = 'Аккаунт: @' + (account.username || '')
     els.accountAvatar.innerHTML = account.avatar
-      ? `<img src="${esc(account.avatar)}" alt="" />`
+      ? `<img src="${esc(account.avatar)}" alt="" decoding="async" />`
       : `<span class="acc-initial">${esc((account.username || '?').slice(0, 1).toUpperCase())}</span>`
   } else {
     els.accountName.textContent = 'Войти'
@@ -1901,7 +1902,7 @@ function renderAccountPanel() {
 
   els.accBody.innerHTML =
     '<div class="acc-profile">' +
-    `<span class="acc-photo">${account.avatar ? `<img src="${esc(account.avatar)}" alt="" />` : ''}</span>` +
+    `<span class="acc-photo">${account.avatar ? `<img src="${esc(account.avatar)}" alt="" decoding="async" />` : ''}</span>` +
     '<div class="acc-id">' +
     `<b>${esc(account.name || account.username)}</b>` +
     `<a href="#" class="acc-link" id="accProfileLink">@${esc(account.username)}</a>` +
@@ -2043,6 +2044,7 @@ async function syncLikes(options = {}) {
 
   state.likesLoading = true
   if (!silent) els.syncLikes.disabled = true
+  const accountId = String(state.account.id)
 
   try {
     const offset = append ? state.likes.length : 0
@@ -2051,6 +2053,9 @@ async function syncLikes(options = {}) {
       offset,
       limit: 48,
     })
+    // Аккаунт мог смениться, пока шёл запрос — старые лайки не должны
+    // попасть в чужую библиотеку.
+    if (!state.account || String(state.account.id) !== accountId) return
     const tracks = (result && result.tracks) || []
     state.likes = append ? state.likes.concat(tracks) : tracks
     state.likesNext = Boolean(result && result.next)
@@ -2062,6 +2067,7 @@ async function syncLikes(options = {}) {
       showToast('Лайки синхронизированы: ' + state.likes.length)
     }
   } catch (err) {
+    if (!state.account || String(state.account.id) !== accountId) return
     if (!silent) showToast('Лайки: ' + ((err && err.message) || 'не удалось загрузить'))
     if (!state.likes.length) {
       state.likesLoaded = true
@@ -2287,12 +2293,14 @@ async function syncLibraryPlaylists(options = {}) {
 
   state.libraryPlaylistsLoading = true
   state.libraryPlaylistsError = ''
+  const accountId = String(state.account.id)
   try {
     const own = await api.accountPlaylists({ kind: 'own', limit: 50 })
     let liked = { playlists: state.libraryLikedPlaylists }
     try {
       liked = await api.accountPlaylists({ kind: 'liked', limit: 50 })
     } catch {}
+    if (!state.account || String(state.account.id) !== accountId) return
     state.libraryPlaylists = own.playlists || []
     state.libraryLikedPlaylists = (liked.playlists || []).map((playlist) => ({
       ...playlist,
@@ -2306,10 +2314,19 @@ async function syncLibraryPlaylists(options = {}) {
     state.libraryPlaylistsLoaded = true
     writePlaylistLikesCache()
   } catch (err) {
-    state.libraryPlaylistsError = errorText(err, 'SoundCloud не отдал список плейлистов.')
+    if (state.account && String(state.account.id) === accountId) {
+      state.libraryPlaylistsError = errorText(err, 'SoundCloud не отдал список плейлистов.')
+    }
   } finally {
     state.libraryPlaylistsLoading = false
-    if (state.view === 'likes' && state.libraryTab === 'playlists') renderLibraryContent()
+    if (
+      state.account &&
+      String(state.account.id) === accountId &&
+      state.view === 'likes' &&
+      state.libraryTab === 'playlists'
+    ) {
+      renderLibraryContent()
+    }
   }
 }
 
@@ -2458,7 +2475,7 @@ async function showWave(options = {}) {
     await syncWave({ silent: true })
   }
 
-  if (options.autoplay && state.wave.length) playIndex(0)
+  if (state.view === 'wave' && options.autoplay && state.wave.length) playIndex(0)
 }
 
 async function syncWave(options = {}) {
@@ -2724,7 +2741,7 @@ function renderArtist() {
   const location = [artist.city, artist.country].filter(Boolean).join(', ')
   const description = String(artist.description || '').trim()
   const avatar = artist.avatar
-    ? `<img src="${esc(artist.avatar)}" alt="" />`
+    ? `<img src="${esc(artist.avatar)}" alt="" decoding="async" />`
     : esc((artist.username || '?').slice(0, 1).toUpperCase())
   const verified = artist.verified
     ? '<span class="artist-verified" title="Проверенный артист">' +
@@ -2788,7 +2805,7 @@ function makeArtistRow(track, index) {
   row.dataset.index = String(index)
   row.dataset.id = String(track.id)
 
-  const cover = track.artwork ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" />` : ''
+  const cover = track.artwork ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" decoding="async" />` : ''
   const stats = [
     fmtDate(track.createdAt),
     fmtCount(track.plays) + ' ' + plural(track.plays, 'прослушивание', 'прослушивания', 'прослушиваний'),
@@ -2955,12 +2972,12 @@ async function toggleArtistFollow() {
 /* --------------------------------------------------------------- профиль */
 
 const PROFILE_TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'popular', label: 'Popular tracks' },
-  { id: 'tracks', label: 'Tracks' },
-  { id: 'albums', label: 'Albums' },
-  { id: 'playlists', label: 'Playlists' },
-  { id: 'reposts', label: 'Reposts' },
+  { id: 'all', label: 'Все' },
+  { id: 'popular', label: 'Популярные' },
+  { id: 'tracks', label: 'Треки' },
+  { id: 'albums', label: 'Альбомы' },
+  { id: 'playlists', label: 'Плейлисты' },
+  { id: 'reposts', label: 'Репосты' },
 ]
 
 function ensureAccount(action) {
@@ -3025,7 +3042,7 @@ async function showProfile(userId, options = {}) {
   els.results.hidden = false
   els.pageBack.hidden = false
   els.main.scrollTop = 0
-  setPage('User profile', '')
+  setPage('Профиль пользователя', '')
   renderProfileLoading()
 
   try {
@@ -3093,7 +3110,7 @@ function renderProfileLoading() {
 
 function profileVerifiedMarkup(profile) {
   return profile.verified
-    ? `<span class="profile-verified" title="Verified">${ICON.check}</span>`
+    ? `<span class="profile-verified" title="Подтверждён">${ICON.check}</span>`
     : ''
 }
 
@@ -3135,10 +3152,10 @@ function renderProfile() {
     '<div class="profile-actions">' +
     (profile.isSelf
       ? ''
-      : `<button type="button" class="profile-follow${profile.following ? ' following' : ''}" id="profileFollow" aria-pressed="${profile.following ? 'true' : 'false'}">${profile.following ? 'Following' : 'Follow'}</button>`) +
+      : `<button type="button" class="profile-follow${profile.following ? ' following' : ''}" id="profileFollow" aria-pressed="${profile.following ? 'true' : 'false'}">${profile.following ? 'Вы подписаны' : 'Подписаться'}</button>`) +
     '<button type="button" class="profile-share" id="profileShare">' +
     ICON.share +
-    '<span>Share</span>' +
+    '<span>Поделиться</span>' +
     '</button>' +
     '</div>' +
     '</div>' +
@@ -3153,7 +3170,7 @@ function renderProfile() {
   }
 
   els.results.replaceChildren(page)
-  setPage('User profile', '@' + (profile.username || ''))
+  setPage('Профиль пользователя', '@' + (profile.username || ''))
   wireProfile()
   renderProfileContent()
 }
@@ -3205,11 +3222,11 @@ function updateProfileFollowButton() {
   button.disabled = state.profileFollowBusy
   button.textContent = state.profileFollowBusy
     ? following
-      ? 'Unfollowing…'
-      : 'Following…'
+      ? 'Отписываюсь…'
+      : 'Подписываюсь…'
     : following
-      ? 'Following'
-      : 'Follow'
+      ? 'Вы подписаны'
+      : 'Подписаться'
 }
 
 function updateProfileCounters() {
@@ -3267,16 +3284,6 @@ function renderProfileContent() {
   updateProfileWaves(trackPositionMs())
 }
 
-function profileSectionHead(title, count, moreId) {
-  return (
-    '<div class="profile-section-head">' +
-    `<h3>${esc(title)}</h3>` +
-    (count != null ? `<span>${esc(count)}</span>` : '') +
-    (moreId ? `<button type="button" class="profile-section-more" id="${moreId}">Load more</button>` : '') +
-    '</div>'
-  )
-}
-
 function renderProfileMain() {
   const main = $('#profileMain', els.results)
   if (!main || !state.profile) return
@@ -3288,7 +3295,7 @@ function renderProfileMain() {
     let list = state.profileFeed
     if (tab === 'reposts') list = list.filter((item) => item.repostBy)
 
-    const heading = tab === 'reposts' ? 'Reposts' : 'Recent'
+    const heading = tab === 'reposts' ? 'Репосты' : 'Недавние'
     const fragment = document.createDocumentFragment()
     const key = 'profile-feed:' + String(profile.id) + ':' + tab
     let rowsHost = null
@@ -3303,8 +3310,8 @@ function renderProfileMain() {
       fragment.appendChild(
         profileEmpty(
           tab === 'reposts'
-            ? 'No reposts yet.'
-            : 'No recent activity yet.',
+            ? 'Пока нет репостов.'
+            : 'Пока нет активности.',
         ),
       )
     } else {
@@ -3318,7 +3325,7 @@ function renderProfileMain() {
       more.type = 'button'
       more.className = 'btn more profile-more'
       more.id = 'profileFeedMore'
-      more.textContent = state.profileFeedLoading ? 'Loading…' : 'Load more'
+      more.textContent = state.profileFeedLoading ? 'Загрузка…' : 'Показать ещё'
       more.disabled = state.profileFeedLoading
       fragment.appendChild(more)
     }
@@ -3346,13 +3353,13 @@ function renderProfileMain() {
     const head = document.createElement('div')
     head.className = 'profile-section-head'
     head.innerHTML =
-      `<h3>${tab === 'popular' ? 'Popular tracks' : 'Tracks'}</h3>` +
+      `<h3>${tab === 'popular' ? 'Популярные треки' : 'Треки'}</h3>` +
       `<span>${fmtCount(tab === 'popular' ? list.length : Math.max(state.profileTracks.length, profile.tracks))}</span>`
     fragment.appendChild(head)
 
     if (!list.length) {
       clearLazyList(key)
-      fragment.appendChild(profileEmpty('No tracks yet.'))
+      fragment.appendChild(profileEmpty('Пока нет треков.'))
     } else {
       rowsHost = document.createElement('div')
       rowsHost.className = 'profile-track-list'
@@ -3364,7 +3371,7 @@ function renderProfileMain() {
       more.type = 'button'
       more.className = 'btn more profile-more'
       more.id = 'profileTracksMore'
-      more.textContent = state.profileTracksLoading ? 'Loading…' : 'Load more'
+      more.textContent = state.profileTracksLoading ? 'Загрузка…' : 'Показать ещё'
       more.disabled = state.profileTracksLoading
       fragment.appendChild(more)
     }
@@ -3382,7 +3389,7 @@ function renderProfileMain() {
   const albums = state.profilePlaylists.filter((playlist) => playlist.isAlbum)
   const playlists = state.profilePlaylists.filter((playlist) => !playlist.isAlbum)
   const list = tab === 'albums' ? albums : playlists
-  const title = tab === 'albums' ? 'Albums' : 'Playlists'
+  const title = tab === 'albums' ? 'Альбомы' : 'Плейлисты'
 
   const fragment = document.createDocumentFragment()
   const head = document.createElement('div')
@@ -3392,7 +3399,7 @@ function renderProfileMain() {
 
   if (!list.length) {
     fragment.appendChild(
-      profileEmpty(tab === 'albums' ? 'No albums yet.' : 'No playlists yet.'),
+      profileEmpty(tab === 'albums' ? 'Пока нет альбомов.' : 'Пока нет плейлистов.'),
     )
   } else {
     const grid = document.createElement('div')
@@ -3436,7 +3443,7 @@ function makeProfileFeedCard(item, index, list) {
       ? `<button type="button" class="artist-link pf-author" data-user="${esc(item.userId)}">${esc(item.user)}</button>`
       : `<span class="pf-author">${esc(item.user)}</span>`) +
     (item.repostBy
-      ? `<span class="pf-repost-flag" title="Repost">${ICON.repost}</span>` +
+      ? `<span class="pf-repost-flag" title="Репост">${ICON.repost}</span>` +
         (item.repostById
           ? `<button type="button" class="artist-link pf-reposter" data-user="${esc(item.repostById)}">${esc(item.repostBy)}</button>`
           : `<span class="pf-reposter">${esc(item.repostBy)}</span>`)
@@ -3446,7 +3453,7 @@ function makeProfileFeedCard(item, index, list) {
     `<span class="pf-cover">${coverMarkup(item)}</span>` +
     '<div class="pf-body">' +
     '<div class="pf-top">' +
-    `<button type="button" class="pf-play" title="Play">${ICON.play}</button>` +
+    `<button type="button" class="pf-play" title="Слушать">${ICON.play}</button>` +
     '<div class="pf-heading">' +
     `<div class="pf-context">${context}${date ? `<span class="pf-date">${esc(date)}</span>` : ''}</div>` +
     '<div class="pf-title-row">' +
@@ -3459,19 +3466,19 @@ function makeProfileFeedCard(item, index, list) {
     profileWaveMarkup(item) +
     '<div class="pf-foot">' +
     '<div class="pf-actions">' +
-    `<button type="button" class="pf-action pf-like${liked ? ' active' : ''}" title="Like">${liked ? ICON.heart : ICON.heartOutline}<span>${likeCount ? fmtCompact(likeCount) : 'Like'}</span></button>` +
-    `<button type="button" class="pf-action pf-repost${item.reposted ? ' active' : ''}" title="Repost">${ICON.repost}<span>${repostCount ? fmtCompact(repostCount) : 'Repost'}</span></button>` +
-    `<button type="button" class="pf-action pf-share" title="Share">${ICON.share}<span>Share</span></button>` +
-    `<button type="button" class="pf-action pf-copy" title="Copy link">${ICON.link}<span>Copy link</span></button>` +
-    `<button type="button" class="pf-action pf-more" title="More">${ICON.more}</button>` +
+    `<button type="button" class="pf-action pf-like${liked ? ' active' : ''}" title="Нравится">${liked ? ICON.heart : ICON.heartOutline}<span>${likeCount ? fmtCompact(likeCount) : 'Нравится'}</span></button>` +
+    `<button type="button" class="pf-action pf-repost${item.reposted ? ' active' : ''}" title="Репост">${ICON.repost}<span>${repostCount ? fmtCompact(repostCount) : 'Репост'}</span></button>` +
+    `<button type="button" class="pf-action pf-share" title="Поделиться">${ICON.share}<span>Поделиться</span></button>` +
+    `<button type="button" class="pf-action pf-copy" title="Копировать ссылку">${ICON.link}<span>Копировать ссылку</span></button>` +
+    `<button type="button" class="pf-action pf-more" title="Ещё">${ICON.more}</button>` +
     '</div>' +
     '<div class="pf-stats">' +
     (Number(item.plays) > 0 ? `<span>${ICON.play}${fmtCompact(item.plays)}</span>` : '') +
     (Number(item.comments) > 0 ? `<span>${ICON.comment}${fmtCompact(item.comments)}</span>` : '') +
     '</div>' +
     '<div class="pf-menu" hidden>' +
-    '<button type="button" data-pf-menu="open">Open in SoundCloud</button>' +
-    '<button type="button" data-pf-menu="copy">Copy link</button>' +
+    '<button type="button" data-pf-menu="open">Открыть в SoundCloud</button>' +
+    '<button type="button" data-pf-menu="copy">Копировать ссылку</button>' +
     '</div>' +
     '</div>' +
     '</div>'
@@ -3561,26 +3568,38 @@ function makeProfileFeedCard(item, index, list) {
   return card
 }
 
+function trackStatParts(track) {
+  return [
+    Number(track.plays) > 0
+      ? fmtCompact(track.plays) + ' ' + plural(track.plays, 'прослушивание', 'прослушивания', 'прослушиваний')
+      : '',
+    Number(track.likes) > 0
+      ? fmtCompact(track.likes) + ' ' + plural(track.likes, 'лайк', 'лайка', 'лайков')
+      : '',
+    Number(track.reposts) > 0
+      ? fmtCompact(track.reposts) + ' ' + plural(track.reposts, 'репост', 'репоста', 'репостов')
+      : '',
+    Number(track.comments) > 0
+      ? fmtCompact(track.comments) + ' ' + plural(track.comments, 'комментарий', 'комментария', 'комментариев')
+      : '',
+  ].filter(Boolean)
+}
+
 function makeProfileTrackRow(track, index, list) {
   const row = document.createElement('div')
   row.className = 'artist-row profile-track-row'
   row.dataset.index = String(index)
   row.dataset.id = String(track.id)
 
-  const stats = [
-    Number(track.plays) > 0 ? fmtCompact(track.plays) + ' plays' : '',
-    Number(track.likes) > 0 ? fmtCompact(track.likes) + ' likes' : '',
-    Number(track.reposts) > 0 ? fmtCompact(track.reposts) + ' reposts' : '',
-    Number(track.comments) > 0 ? fmtCompact(track.comments) + ' comments' : '',
-  ].filter(Boolean)
+  const stats = trackStatParts(track)
 
   row.innerHTML =
-    `<button type="button" class="rowplay" title="Play">${ICON.play}</button>` +
+    `<button type="button" class="rowplay" title="Слушать">${ICON.play}</button>` +
     `<span class="row-cover">${coverMarkup(track)}</span>` +
     '<span class="artist-row-main">' +
     `<span class="row-title">${esc(track.title)}${sourceBadgeMarkup(track)}</span>` +
     '<span class="artist-row-stats">' +
-    (stats.length ? stats.map((item) => `<span>${esc(item)}</span>`).join('') : '<span>Track</span>') +
+    (stats.length ? stats.map((item) => `<span>${esc(item)}</span>`).join('') : '<span>Трек</span>') +
     '</span>' +
     '<span class="artist-row-progress"><i></i></span>' +
     '</span>' +
@@ -3610,7 +3629,7 @@ function makePlaylistCard(playlist) {
   card.innerHTML =
     `<span class="pf-playlist-cover">${
       playlist.artwork
-        ? `<img src="${esc(playlist.artwork)}" alt="" loading="lazy" />`
+        ? `<img src="${esc(playlist.artwork)}" alt="" loading="lazy" decoding="async" />`
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" /></svg>'
     }</span>` +
     `<span class="pf-playlist-title">${esc(playlist.title)}</span>` +
@@ -3691,7 +3710,6 @@ async function showPlaylist(playlistId, options = {}) {
   state.playlistId = id
   state.playlist = null
   state.playlistTracks = []
-  state.playlistLoading = true
 
   els.hero.hidden = true
   els.results.hidden = false
@@ -3723,8 +3741,6 @@ async function showPlaylist(playlistId, options = {}) {
       'Не удалось открыть плейлист',
       errorText(err, 'SoundCloud не отдал треки этого плейлиста.'),
     )
-  } finally {
-    if (state.view === 'playlist' && state.playlistId === id) state.playlistLoading = false
   }
 }
 
@@ -3776,7 +3792,7 @@ function renderPlaylist() {
     '<section class="playlist-hero">' +
     `<span class="playlist-cover">${
       playlist.artwork
-        ? `<img src="${esc(playlist.artwork)}" alt="" />`
+        ? `<img src="${esc(playlist.artwork)}" alt="" decoding="async" />`
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" /></svg>'
     }</span>` +
     '<div class="playlist-hero-info">' +
@@ -3853,17 +3869,17 @@ function renderProfileSide() {
   const followings = state.profileFollowings
   let html =
     '<div class="pf-side-card pf-counters">' +
-    `<button type="button" class="pf-counter" data-count="followers"><span>Followers</span><b>${fmtCount(profile.followers)}</b></button>` +
-    `<button type="button" class="pf-counter" data-count="followings"><span>Following</span><b>${fmtCount(profile.followings)}</b></button>` +
-    `<button type="button" class="pf-counter" data-count="tracks"><span>Tracks</span><b>${fmtCount(profile.tracks)}</b></button>` +
+    `<button type="button" class="pf-counter" data-count="followers"><span>Подписчики</span><b>${fmtCount(profile.followers)}</b></button>` +
+    `<button type="button" class="pf-counter" data-count="followings"><span>Подписки</span><b>${fmtCount(profile.followings)}</b></button>` +
+    `<button type="button" class="pf-counter" data-count="tracks"><span>Треки</span><b>${fmtCount(profile.tracks)}</b></button>` +
     '</div>'
 
   if (likes.length) {
     html +=
       '<div class="pf-side-card">' +
       '<div class="pf-side-head">' +
-      `<h3>${fmtCount(profile.likes || likes.length)} Likes</h3>` +
-      '<button type="button" class="pf-viewall" data-profile-list="likes">View all</button>' +
+      `<h3>${fmtCount(profile.likes || likes.length)} ${plural(profile.likes || likes.length, 'лайк', 'лайка', 'лайков')}</h3>` +
+      '<button type="button" class="pf-viewall" data-profile-list="likes">Все</button>' +
       '</div>' +
       '<div class="pf-like-list">' +
       likes.map((track, index) => profileLikeRow(track, index)).join('') +
@@ -3875,8 +3891,8 @@ function renderProfileSide() {
     html +=
       '<div class="pf-side-card">' +
       '<div class="pf-side-head">' +
-      `<h3>${fmtCount(profile.followings || followings.length)} Following</h3>` +
-      '<button type="button" class="pf-viewall" data-profile-list="followings">View all</button>' +
+      `<h3>${fmtCount(profile.followings || followings.length)} ${plural(profile.followings || followings.length, 'подписка', 'подписки', 'подписок')}</h3>` +
+      '<button type="button" class="pf-viewall" data-profile-list="followings">Все</button>' +
       '</div>' +
       '<div class="pf-user-list">' +
       followings.map((user) => profileUserRow(user)).join('') +
@@ -3924,7 +3940,7 @@ function profileUserRow(user) {
     '</span>' +
     (state.profile && String(state.profile.id) === String(user.id)
       ? ''
-      : `<button type="button" class="pf-follow-btn${following ? ' following' : ''}" data-follow-user="${esc(user.id)}">${following ? 'Following' : 'Follow'}</button>`) +
+      : `<button type="button" class="pf-follow-btn${following ? ' following' : ''}" data-follow-user="${esc(user.id)}">${following ? 'Вы подписаны' : 'Подписаться'}</button>`) +
     '</div>'
   )
 }
@@ -3996,7 +4012,7 @@ async function toggleFollowUser(user, button) {
   const next = !before
 
   button.disabled = true
-  button.textContent = next ? 'Following…' : 'Unfollowing…'
+  button.textContent = next ? 'Подписываюсь…' : 'Отписываюсь…'
 
   try {
     const result = await api.userFollow({ userId: user.id, following: next })
@@ -4029,7 +4045,7 @@ function updateFollowButtons(userId) {
   if (!user) return
   $$(`[data-follow-user="${id}"]`).forEach((button) => {
     button.classList.toggle('following', Boolean(user.following))
-    button.textContent = user.following ? 'Following' : 'Follow'
+    button.textContent = user.following ? 'Вы подписаны' : 'Подписаться'
   })
 }
 
@@ -4052,7 +4068,7 @@ async function toggleProfileLike(track, button) {
     button.classList.toggle('active', target)
     button.innerHTML =
       (target ? ICON.heart : ICON.heartOutline) +
-      `<span>${track.likes ? fmtCompact(track.likes) : 'Like'}</span>`
+      `<span>${track.likes ? fmtCompact(track.likes) : 'Нравится'}</span>`
 
     showToast(target ? 'Лайк добавлен в SoundCloud' : 'Лайк убран из SoundCloud')
   } catch (err) {
@@ -4074,7 +4090,7 @@ async function toggleProfileRepost(track, button) {
     button.dataset.reposted = target ? '1' : '0'
     button.classList.toggle('active', target)
     button.innerHTML =
-      ICON.repost + `<span>${track.reposts ? fmtCompact(track.reposts) : 'Repost'}</span>`
+      ICON.repost + `<span>${track.reposts ? fmtCompact(track.reposts) : 'Репост'}</span>`
     showToast(target ? 'Репост добавлен' : 'Репост убран')
   } catch (err) {
     showToast(errorText(err, 'Не удалось изменить репост'))
@@ -4115,7 +4131,7 @@ async function loadMoreProfileFeed() {
   const button = $('#profileFeedMore', els.results)
   if (button) {
     button.disabled = true
-    button.textContent = 'Loading…'
+    button.textContent = 'Загрузка…'
   }
 
   try {
@@ -4140,7 +4156,7 @@ async function loadMoreProfileFeed() {
     const current = $('#profileFeedMore', els.results)
     if (current) {
       current.disabled = false
-      current.textContent = 'Load more'
+      current.textContent = 'Показать ещё'
     }
   }
 }
@@ -4153,7 +4169,7 @@ async function loadMoreProfileTracks() {
   const button = $('#profileTracksMore', els.results)
   if (button) {
     button.disabled = true
-    button.textContent = 'Loading…'
+    button.textContent = 'Загрузка…'
   }
 
   try {
@@ -4177,7 +4193,7 @@ async function loadMoreProfileTracks() {
     const current = $('#profileTracksMore', els.results)
     if (current) {
       current.disabled = false
-      current.textContent = 'Load more'
+      current.textContent = 'Показать ещё'
     }
   }
 }
@@ -4191,11 +4207,11 @@ function openProfileSheet(kind) {
   closeProfileSheet()
 
   const titles = {
-    followers: 'Followers',
-    followings: 'Following',
-    likes: 'Likes',
-    reposts: 'Reposts',
-    feed: 'Recent',
+    followers: 'Подписчики',
+    followings: 'Подписки',
+    likes: 'Лайки',
+    reposts: 'Репосты',
+    feed: 'Недавние',
   }
 
   const overlay = document.createElement('div')
@@ -4204,8 +4220,8 @@ function openProfileSheet(kind) {
     '<div class="profile-sheet-veil"></div>' +
     '<div class="profile-sheet-panel" role="dialog" aria-modal="true">' +
     '<header class="profile-sheet-head">' +
-    `<h2>${titles[kind] || 'List'}</h2>` +
-    `<button type="button" class="profile-sheet-close" aria-label="Close">${ICON.close}</button>` +
+    `<h2>${titles[kind] || 'Список'}</h2>` +
+    `<button type="button" class="profile-sheet-close" aria-label="Закрыть">${ICON.close}</button>` +
     '</header>' +
     '<div class="profile-sheet-body" id="profileSheetBody"></div>' +
     '</div>'
@@ -4242,12 +4258,12 @@ async function loadProfileSheetPage() {
   sheet.loading = true
   const body = $('#profileSheetBody', sheet.el)
   if (body && !sheet.items.length) {
-    body.innerHTML = '<div class="profile-sheet-loading">Loading…</div>'
+    body.innerHTML = '<div class="profile-sheet-loading">Загрузка…</div>'
   }
   const moreButton = $('.profile-sheet-more', sheet.el)
   if (moreButton) {
     moreButton.disabled = true
-    moreButton.textContent = 'Loading…'
+    moreButton.textContent = 'Загрузка…'
   }
 
   let failed = false
@@ -4295,7 +4311,7 @@ function renderProfileSheet() {
 
   if (!sheet.items.length) {
     clearLazyList(key)
-    fragment.appendChild(profileEmpty('Nothing here yet.'))
+    fragment.appendChild(profileEmpty('Здесь пока пусто.'))
   } else {
     rowsHost = document.createElement('div')
     rowsHost.className = 'profile-sheet-list'
@@ -4306,7 +4322,7 @@ function renderProfileSheet() {
     const more = document.createElement('button')
     more.type = 'button'
     more.className = 'btn more profile-sheet-more'
-    more.textContent = sheet.loading ? 'Loading…' : 'Load more'
+    more.textContent = sheet.loading ? 'Загрузка…' : 'Показать ещё'
     more.disabled = sheet.loading
     more.addEventListener('click', loadProfileSheetPage)
     fragment.appendChild(more)
@@ -4343,7 +4359,7 @@ function makeSheetUserRow(user) {
     '</span>' +
     (isSelf
       ? ''
-      : `<button type="button" class="pf-follow-btn${following ? ' following' : ''}" data-follow-user="${esc(user.id)}">${following ? 'Following' : 'Follow'}</button>`)
+      : `<button type="button" class="pf-follow-btn${following ? ' following' : ''}" data-follow-user="${esc(user.id)}">${following ? 'Вы подписаны' : 'Подписаться'}</button>`)
 
   const open = (event) => {
     if (event.target.closest('.pf-follow-btn, .artist-link')) return
@@ -4374,12 +4390,7 @@ function makeSheetTrackRow(track, index, list, kind) {
   const row = document.createElement('div')
   row.className = 'profile-sheet-row profile-sheet-track'
 
-  const stats = [
-    Number(track.plays) > 0 ? fmtCompact(track.plays) + ' plays' : '',
-    Number(track.likes) > 0 ? fmtCompact(track.likes) + ' likes' : '',
-    Number(track.reposts) > 0 ? fmtCompact(track.reposts) + ' reposts' : '',
-    Number(track.comments) > 0 ? fmtCompact(track.comments) + ' comments' : '',
-  ].filter(Boolean)
+  const stats = trackStatParts(track)
 
   row.innerHTML =
     coverMarkupSmall(track, 'profile-sheet-cover') +
@@ -4409,6 +4420,8 @@ function makeSheetTrackRow(track, index, list, kind) {
 function setPage(title, sub) {
   els.pageTitle.textContent = title
   els.pageSub.textContent = sub || ''
+  // Любая смена страницы отменяет незавершённый поиск.
+  state.searchPending = 0
 }
 
 function showHome() {
@@ -4459,16 +4472,22 @@ async function doSearch(rawQuery) {
   const query = String(rawQuery == null ? els.q.value : rawQuery).trim()
   if (!query) return
 
+  const token = ++searchToken
+  const stillCurrent = () =>
+    token === searchToken && state.searchPending === token && state.view === 'home'
+
   closeLyrics()
   els.q.value = query
   state.view = 'home'
   state.backStack = []
   setTabs()
   showSkeleton(query)
+  state.searchPending = token
 
   try {
     if (/^https?:\/\/(www\.|m\.)?soundcloud\.com\//i.test(query)) {
       const result = await api.resolve(query)
+      if (!stillCurrent()) return
       if (result.kind === 'user' && result.user) {
         openProfile(result.user.id)
         return
@@ -4481,6 +4500,7 @@ async function doSearch(rawQuery) {
       renderTracks(result.tracks, title, result.title || 'По ссылке SoundCloud')
     } else {
       const result = await api.search(query)
+      if (!stillCurrent()) return
       const users = result.users || []
       const youtube = result.youtube || {
         configured: false,
@@ -4506,6 +4526,7 @@ async function doSearch(rawQuery) {
       })
     }
   } catch (err) {
+    if (!stillCurrent()) return
     showEmpty('Ошибка запроса', (err && err.message) || 'Не удалось получить данные от SoundCloud.')
   }
 }
@@ -4671,7 +4692,7 @@ function makeRow(track, index) {
   row.dataset.id = String(track.id)
   row.style.animationDelay = Math.min(index * 14, 220) + 'ms'
 
-  const cover = track.artwork ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" />` : ''
+  const cover = track.artwork ? `<img src="${esc(track.artwork)}" alt="" loading="lazy" decoding="async" />` : ''
 
   row.innerHTML =
     `<button class="rowplay" title="Слушать">${ICON.play}</button>` +

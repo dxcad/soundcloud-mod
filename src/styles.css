@@ -287,32 +287,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
   flex: 0 0 auto;
 }
 
-.brand-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(135deg, var(--accent-soft), var(--accent-2));
-  box-shadow: 0 6px 18px var(--shadow-accent);
-}
-
-.brand-icon svg {
-  width: 19px;
-  height: 19px;
-}
-
-.brand-text {
-  font-size: 13.5px;
-  font-weight: 800;
-  letter-spacing: 1.4px;
-  white-space: nowrap;
-}
-
-.brand-text b {
-  color: var(--accent);
-}
-
 .searchbar {
   -webkit-app-region: no-drag;
   flex: 1 1 auto;
@@ -355,32 +329,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
 
 .searchbar input::placeholder {
   color: var(--muted-2);
-}
-
-.btn-search {
-  flex: 0 0 auto;
-  height: 32px;
-  padding: 0 17px;
-  border: 0;
-  border-radius: 999px;
-  background: linear-gradient(135deg, var(--accent-soft), var(--accent));
-  color: var(--on-accent);
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 700;
-  letter-spacing: 0.3px;
-  cursor: pointer;
-  transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease;
-}
-
-.btn-search:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 7px 20px var(--shadow-accent);
-  filter: brightness(1.06);
-}
-
-.btn-search:active {
-  transform: translateY(0);
 }
 
 .top-right {
@@ -474,29 +422,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
   display: none;
 }
 
-.hero-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 13px 7px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.03);
-  color: #c9c9d2;
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  margin-bottom: 22px;
-}
-
-.hero-badge .pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: pulse 2.2s infinite;
-}
-
 .hero h1 {
   margin: 0 0 18px;
   font-size: clamp(42px, 6vw, 76px);
@@ -555,15 +480,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
   display: flex;
   flex-direction: column;
   gap: 3px;
-}
-
-.section-title {
-  padding: 16px 14px 10px;
-  color: var(--muted-2);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 1.5px;
-  text-transform: uppercase;
 }
 
 .row {
@@ -719,13 +635,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
   text-transform: uppercase;
 }
 
-.row-plays {
-  color: var(--muted-2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
 .row-dur {
   color: var(--muted);
   font-size: 12.5px;
@@ -767,12 +676,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
   padding: 66px 30px;
   text-align: center;
   color: var(--muted);
-}
-
-.empty .big {
-  font-size: 44px;
-  margin-bottom: 10px;
-  opacity: 0.85;
 }
 
 .empty h3 {
@@ -1458,23 +1361,6 @@ body.line-progress .wave-line-fill {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
-.field-inline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.field-inline input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.field-inline .btn {
-  flex: 0 0 auto;
-  height: 40px;
-  white-space: nowrap;
-}
-
 .hint {
   margin: 0 0 4px;
   color: var(--muted);
@@ -1743,7 +1629,6 @@ code {
   .sk-row {
     grid-template-columns: 42px 52px minmax(0, 1fr) 60px;
   }
-  .row-plays,
   .sk-row > :nth-child(4) {
     display: none;
   }
@@ -1799,13 +1684,6 @@ code {
 
 .brand:hover {
   color: #fff;
-}
-
-.brand-mark {
-  width: 21px;
-  height: 21px;
-  fill: var(--accent);
-  flex: 0 0 auto;
 }
 
 .brand-name {
@@ -1972,11 +1850,6 @@ code {
   font-size: 14.5px;
   font-weight: 650;
   letter-spacing: -0.1px;
-}
-
-.block-note {
-  color: var(--muted-2);
-  font-size: 11.5px;
 }
 
 .text-btn {
@@ -4553,21 +4426,6 @@ body.compact .lyrics-line.active {
   font-size: 11.5px;
 }
 
-.profile-section-more {
-  margin-left: auto;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.profile-section-more:hover {
-  color: var(--accent);
-}
-
 .profile-empty {
   margin: 0;
   padding: 22px 8px;
@@ -6611,7 +6469,6 @@ html[data-preset="minimal"] body.line-progress .wave-line-fill {
   padding: 1px 6px;
   border: 1px solid color-mix(in srgb, var(--accent-color, var(--accent)) 30%, transparent);
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
   background: color-mix(in srgb, var(--accent-color, var(--accent)) 14%, transparent);
   color: var(--accent-color, var(--accent));
   font-size: 9.5px;

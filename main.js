@@ -179,6 +179,7 @@ if (SELF_TEST) {
 
 let config = loadConfig()
 let clientIdCache = config.clientId || ''
+let clientIdPromise = null
 let win = null
 let rpc = null
 let tray = null
@@ -188,6 +189,42 @@ let lastActivityPayload = null
 let rpcShutdownStarted = false
 let boundsTimer = null
 let waveCache = null
+
+/* ------------------------------------------------------------------ cache */
+
+const PROFILE_CACHE_TTL = 5 * 60 * 1000
+const PLAYLIST_CACHE_TTL = 5 * 60 * 1000
+const LYRICS_RESULT_TTL = 10 * 60 * 1000
+
+const profileCache = new Map()
+const playlistCache = new Map()
+const lyricsResultCache = new Map()
+
+function cachedValue(store, key) {
+  const entry = store.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.at > entry.ttl) {
+    store.delete(key)
+    return null
+  }
+  return entry.value
+}
+
+function storeCached(store, key, value, ttl, limit = 120) {
+  if (!value) return value
+  if (store.size >= limit && !store.has(key)) {
+    const oldest = store.keys().next().value
+    if (oldest !== undefined) store.delete(oldest)
+  }
+  // Перезапись должна обновлять порядок вытеснения.
+  store.delete(key)
+  store.set(key, { at: Date.now(), ttl, value })
+  return value
+}
+
+function clearProfileCache() {
+  profileCache.clear()
+}
 
 /* ------------------------------------------------------------------ config */
 
@@ -1513,6 +1550,15 @@ function buildLyricsVersionQueries(artistVariants, versionTitle) {
 }
 
 async function findLyrics(title, artist, duration) {
+  const cacheKey = [lyricsKey(title), lyricsKey(artist), Number(duration) || 0].join('\u0001')
+  const cached = cachedValue(lyricsResultCache, cacheKey)
+  if (cached) return cached
+
+  const result = await findLyricsUncached(title, artist, duration)
+  return storeCached(lyricsResultCache, cacheKey, result, LYRICS_RESULT_TTL, 120)
+}
+
+async function findLyricsUncached(title, artist, duration) {
   const split = splitArtistFromTitle(title, artist)
   const titleVariants = lyricsTitleVariants(title, artist)
   const artistVariants = lyricsArtistVariants(artist, split.artist, split.altArtist)
@@ -1696,10 +1742,6 @@ async function findLyrics(title, artist, duration) {
   return { found: false, instrumental }
 }
 
-
-
-
-
 const CLIENT_ID_PATTERNS = [
   /client_id\s*[:=]\s*["']([a-zA-Z0-9]{32})["']/,
   /"client_id"\s*:\s*"([a-zA-Z0-9]{32})"/,
@@ -1765,10 +1807,21 @@ async function scrapeClientId() {
 
 async function getClientId(force = false) {
   if (!force && clientIdCache) return clientIdCache
-  clientIdCache = ''
-  const id = await scrapeClientId()
-  clientIdCache = id
-  return id
+  // Несколько параллельных запросов не должны запускать несколько скрейпов.
+  if (clientIdPromise) return clientIdPromise
+
+  clientIdPromise = (async () => {
+    clientIdCache = ''
+    const id = await scrapeClientId()
+    clientIdCache = id
+    return id
+  })()
+
+  try {
+    return await clientIdPromise
+  } finally {
+    clientIdPromise = null
+  }
 }
 
 async function apiGet(pathOrUrl, retried = false) {
@@ -2274,6 +2327,7 @@ async function setLike(trackId, liked) {
       if (confirmed) {
         // Если пришлось поднимать тяжёлую страницу — в следующий раз снова лёгкая.
         if (writeWindowFull) closeWriteWindow()
+        clearProfileCache()
         return { ok: true, liked }
       }
       throw new Error('SoundCloud не подтвердил изменение лайка')
@@ -2329,6 +2383,9 @@ function resetPlaylistLikeCache() {
   playlistLikeIdsCache = null
   playlistLikeIdsPromise = null
   playlistLikeFetchSeq += 1
+  // Профили содержат флаги подписки и списки лайков — после смены
+  // аккаунта их нельзя отдавать из кеша.
+  clearProfileCache()
 }
 
 function addPlaylistIdsFromPayload(payload, ids) {
@@ -2501,6 +2558,7 @@ async function setPlaylistLike(playlistId, liked) {
         if (confirmed) {
           // Если пришлось поднимать тяжёлую страницу — в следующий раз снова лёгкая.
           if (writeWindowFull) closeWriteWindow()
+          clearProfileCache()
           return { ok: true, liked }
         }
         throw new Error('SoundCloud не подтвердил изменение лайка плейлиста')
@@ -2668,9 +2726,14 @@ async function fetchPlaylistTracksByIds(ids) {
   return found
 }
 
-async function getPlaylistData(playlistId) {
+async function getPlaylistData(playlistId, { force = false } = {}) {
   const id = Number(playlistId)
   if (!id) throw new Error('Не выбран плейлист')
+
+  if (!force) {
+    const cached = cachedValue(playlistCache, String(id))
+    if (cached) return cached
+  }
 
   let data
   if (accountToken()) {
@@ -2703,7 +2766,7 @@ async function getPlaylistData(playlistId) {
     })
     .filter(Boolean)
 
-  return { playlist, tracks }
+  return storeCached(playlistCache, String(id), { playlist, tracks }, PLAYLIST_CACHE_TTL, 20)
 }
 
 // Собственные и понравившиеся плейлисты. Официальный API отдаёт /me/playlists
@@ -2901,6 +2964,7 @@ async function setFollow(userId, following) {
       const confirmed = await followApplied(userId, following)
       if (confirmed) {
         if (writeWindowFull) closeWriteWindow()
+        clearProfileCache()
         return { ok: true, following: Boolean(following) }
       }
       throw new Error('SoundCloud не подтвердил изменение подписки')
@@ -2949,6 +3013,7 @@ async function setTrackRepost(trackId, reposted) {
 
   if (result && result.ok) {
     if (writeWindowFull) closeWriteWindow()
+    clearProfileCache()
     return { ok: true, reposted: Boolean(reposted) }
   }
 
@@ -3480,7 +3545,6 @@ function buildActivity(payload) {
   }
 
   const largeImageKey = discordArtworkFor(payload) || discordFallbackImage()
-  console.log('[Discord RPC] Image URL:', largeImageKey)
   activity.assets = {
     large_image: largeImageKey,
     large_text: 'SoundCloud Mod',
@@ -3983,7 +4047,6 @@ function startMediaProxy() {
     server.listen(0, '127.0.0.1', () => {
       mediaProxy.port = server.address().port
       mediaProxy.server = server
-      console.log('[media-proxy] listening on', mediaProxy.port)
       resolve(mediaProxy.port)
     })
   })
@@ -4079,6 +4142,10 @@ function createWindow() {
       if (process.argv.includes('--shots')) win.showInactive()
       return
     }
+
+    // Фоновые сервисы не должны задерживать первый кадр интерфейса.
+    setImmediate(() => initRpc())
+
     if (HIDDEN_START || settings.startMinimized) {
       ensureTray()
       return
@@ -4246,7 +4313,8 @@ async function checkForUpdates({ force = false } = {}) {
 
 /* --------------------------------------------------------------------- IPC */
 
-ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
+ipcMain.handle('sc:search', async (_event, payload) => {
+  const { q, offset = 0 } = payload || {}
   const query = String(q || '').trim()
   if (!query) {
     return {
@@ -4367,6 +4435,12 @@ ipcMain.handle('sc:user:profile', async (_event, options = {}) => {
   if (!userId) throw new Error('Не выбран профиль')
 
   const limit = Math.min(Math.max(Number(options.limit) || 20, 1), 50)
+  const cacheKey = `profile:${userId}:${limit}`
+  if (!options.force) {
+    const cached = cachedValue(profileCache, cacheKey)
+    if (cached) return cached
+  }
+
   const [raw, ids, feed, likes, followings, playlists, tracks] = await Promise.all([
     apiGet(`/users/${userId}`),
     followedIdsSafe(),
@@ -4388,7 +4462,7 @@ ipcMain.handle('sc:user:profile', async (_event, options = {}) => {
         feedType: 'track',
       }))
 
-  return {
+  const payload = {
     user,
     isSelf: Boolean(config.account && String(config.account.id) === String(userId)),
     following: ids ? ids.has(String(userId)) : false,
@@ -4408,6 +4482,8 @@ ipcMain.handle('sc:user:profile', async (_event, options = {}) => {
     playlistsNext: Boolean(playlists.next),
     playlistsNextHref: playlists.nextHref || '',
   }
+
+  return storeCached(profileCache, cacheKey, payload, PROFILE_CACHE_TTL, 40)
 })
 
 ipcMain.handle('sc:user:list', async (_event, options = {}) => {
@@ -4450,6 +4526,12 @@ ipcMain.handle('sc:user:get', async (_event, options = {}) => {
   if (!userId) throw new Error('Не выбран артист')
 
   const limit = Math.min(Math.max(Number(options.limit) || 30, 1), 50)
+  const cacheKey = `artist:${userId}:${limit}`
+  if (!options.force) {
+    const cached = cachedValue(profileCache, cacheKey)
+    if (cached) return cached
+  }
+
   const [raw, page] = await Promise.all([
     apiGet(`/users/${userId}`),
     userTracks(userId, 0, limit),
@@ -4458,13 +4540,15 @@ ipcMain.handle('sc:user:get', async (_event, options = {}) => {
   const artist = mapUser(raw)
   if (!artist) throw new Error('Профиль артиста не найден')
 
-  return {
+  const payload = {
     artist,
     tracks: page.tracks,
     next: page.next,
     offset: page.offset,
     following: await followsUser(userId),
   }
+
+  return storeCached(profileCache, cacheKey, payload, PROFILE_CACHE_TTL, 40)
 })
 
 ipcMain.handle('sc:user:tracks', async (_event, options = {}) => {
@@ -4492,7 +4576,7 @@ ipcMain.handle('sc:account:playlists', async (_event, options = {}) => {
 
 ipcMain.handle('sc:playlist', async (_event, options = {}) => {
   const id = Number(options && (options.id || options.playlistId || options))
-  return getPlaylistData(id)
+  return getPlaylistData(id, { force: Boolean(options && options.force) })
 })
 
 ipcMain.handle('sc:user:follow', async (_event, options = {}) => {
@@ -5518,7 +5602,6 @@ if (!gotLock) {
     }
 
     createWindow()
-    initRpc()
     applySettings(getSettings())
 
     if (LYRICS_PROBE) {
