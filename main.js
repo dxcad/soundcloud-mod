@@ -1,7 +1,19 @@
 'use strict'
 
-const { app, BrowserWindow, ipcMain, shell, net, session, Menu, Tray, nativeImage } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  ipcMain,
+  shell,
+  net,
+  session,
+  Menu,
+  Tray,
+  nativeImage,
+  safeStorage,
+} = require('electron')
 const path = require('node:path')
+const { fileURLToPath } = require('node:url')
 const fs = require('node:fs')
 const zlib = require('node:zlib')
 const http = require('node:http')
@@ -146,6 +158,7 @@ const DEFAULTS = {
   largeImageKey: process.env.SC_DISCORD_LARGE_IMAGE_KEY || '',
   clientId: process.env.SC_CLIENT_ID || '',
   youtubeApiKey: process.env.SC_YOUTUBE_API_KEY || '',
+  youtubeApiKeyEnc: '',
   account: null,
   settings: {},
   window: null,
@@ -178,6 +191,82 @@ let waveCache = null
 
 /* ------------------------------------------------------------------ config */
 
+const SECRET_PREFIX = 'safe:v1:'
+
+// Секреты (OAuth-токен и API-ключи) шифруются средствами ОС через safeStorage.
+// На диске остаётся только зашифрованный blob; в памяти приложения токен нужен
+// для запросов к SoundCloud и наружу в renderer не отдаётся.
+function encryptSecret(value) {
+  const text = String(value || '')
+  if (!text) return ''
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return ''
+    const encrypted = safeStorage.encryptString(text)
+    return SECRET_PREFIX + encrypted.toString('base64')
+  } catch {
+    return ''
+  }
+}
+
+function decryptSecret(value) {
+  const raw = String(value || '')
+  if (!raw.startsWith(SECRET_PREFIX)) return ''
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return ''
+    return safeStorage.decryptString(Buffer.from(raw.slice(SECRET_PREFIX.length), 'base64'))
+  } catch {
+    return ''
+  }
+}
+
+function configForDisk() {
+  const disk = JSON.parse(JSON.stringify(config))
+
+  if (disk.account) {
+    const { token, tokenEnc, ...rest } = disk.account
+    disk.account = rest
+    if (token) {
+      const encrypted = encryptSecret(token)
+      if (encrypted) disk.account.tokenEnc = encrypted
+      else disk.account.token = token
+    } else if (tokenEnc) {
+      disk.account.tokenEnc = tokenEnc
+    }
+  }
+
+  if (disk.youtubeApiKey) {
+    const encrypted = encryptSecret(disk.youtubeApiKey)
+    if (encrypted) {
+      disk.youtubeApiKeyEnc = encrypted
+      delete disk.youtubeApiKey
+    }
+  }
+
+  return disk
+}
+
+function hydrateSecrets() {
+  let changed = false
+
+  if (config.account && !config.account.token && config.account.tokenEnc) {
+    const token = decryptSecret(config.account.tokenEnc)
+    if (token) {
+      config.account.token = token
+      changed = true
+    }
+  }
+
+  if (!config.youtubeApiKey && config.youtubeApiKeyEnc) {
+    const key = decryptSecret(config.youtubeApiKeyEnc)
+    if (key) {
+      config.youtubeApiKey = key
+      changed = true
+    }
+  }
+
+  return changed
+}
+
 function loadConfig() {
   let parsed = null
   try {
@@ -209,11 +298,26 @@ function loadConfig() {
 function saveConfig(patch) {
   config = { ...DEFAULTS, ...config, ...patch }
   try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8')
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(configForDisk(), null, 2), 'utf8')
   } catch (err) {
     console.error('Не удалось записать config.json:', err && err.message)
   }
   return config
+}
+
+// Однократная миграция: старые версии хранили токен и ключ YouTube открытым
+// текстом. Перезаписываем config.json, чтобы на диске остались только
+// зашифрованные safeStorage значения.
+function migrateSecrets() {
+  const hadPlainToken = Boolean(config.account && config.account.token && !config.account.tokenEnc)
+  const hadPlainKey = Boolean(config.youtubeApiKey && !config.youtubeApiKeyEnc)
+  const hydrated = hydrateSecrets()
+  if (!hydrated && !hadPlainToken && !hadPlainKey) return
+  try {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(configForDisk(), null, 2), 'utf8')
+  } catch (err) {
+    console.error('Не удалось зашифровать секреты config.json:', err && err.message)
+  }
 }
 
 function getSettings() {
@@ -1838,7 +1942,7 @@ function accountToken() {
 // Токен не должен попадать в renderer — наружу отдаём только флаг входа.
 function publicAccount(account = config.account) {
   if (!account) return null
-  const { token, ...rest } = account
+  const { token, tokenEnc, ...rest } = account
   return { ...rest, authenticated: Boolean(token) }
 }
 
@@ -2011,8 +2115,8 @@ async function apiAuth(pathOrUrl, options = {}) {
 }
 
 function dropAccountToken() {
-  if (!config.account || !config.account.token) return
-  const { token, ...rest } = config.account
+  if (!config.account || (!config.account.token && !config.account.tokenEnc)) return
+  const { token, tokenEnc, ...rest } = config.account
   saveConfig({ account: rest })
 }
 
@@ -2263,6 +2367,73 @@ async function userPlaylistsPage(userId, offset = 0, limit = 30, cursor = '') {
     playlists: (data.collection || []).map(mapPlaylist).filter(Boolean),
     next: Boolean(data.next_href),
     nextHref: data.next_href || '',
+    offset,
+  }
+}
+
+function normalizePlaylistCollection(data) {
+  const list =
+    (data && (data.collection || data.playlists)) ||
+    (Array.isArray(data) ? data : [])
+  return list
+    .map((item) => {
+      if (!item) return null
+      const raw = item.playlist || item.playlist_like || item
+      return mapPlaylist(raw)
+    })
+    .filter(Boolean)
+}
+
+async function getPlaylistData(playlistId) {
+  const id = Number(playlistId)
+  if (!id) throw new Error('Не выбран плейлист')
+
+  let data
+  if (accountToken()) {
+    try {
+      data = await apiAuth(`/playlists/${id}`)
+    } catch {
+      data = await apiGet(`/playlists/${id}`)
+    }
+  } else {
+    data = await apiGet(`/playlists/${id}`)
+  }
+
+  const playlist = mapPlaylist(data)
+  if (!playlist) throw new Error('Плейлист не найден')
+
+  const tracks = (data.tracks || [])
+    .map((item) => mapTrack(item && item.track ? item.track : item))
+    .filter(Boolean)
+
+  return { playlist, tracks }
+}
+
+// Собственные и понравившиеся плейлисты. Официальный API отдаёт /me/playlists
+// и /me/likes/playlists, но у части аккаунтов эти пути закрыты — тогда
+// используем эквивалентные /users/:id/... с тем же токеном.
+async function accountPlaylistsPage(kind, offset = 0, limit = 50) {
+  if (!accountToken()) throw new Error('Войди в SoundCloud, чтобы открыть библиотеку')
+  const liked = kind === 'liked'
+  const me = await currentUserId()
+  const query = `limit=${limit}&offset=${offset}&linked_partitioning=1`
+  const primary = liked
+    ? `/me/likes/playlists?${query}`
+    : `/me/playlists?${query}`
+  const fallback = liked
+    ? `/users/${me}/likes/playlists?${query}`
+    : `/users/${me}/playlists?${query}`
+
+  let data
+  try {
+    data = await apiAuth(primary)
+  } catch {
+    data = await apiAuth(fallback)
+  }
+
+  return {
+    playlists: normalizePlaylistCollection(data),
+    next: Boolean(data && data.next_href),
     offset,
   }
 }
@@ -3513,6 +3684,33 @@ function startMediaProxy() {
 
 /* -------------------------------------------------------------------- окно */
 
+const APP_INDEX_PATH = path.resolve(path.join(__dirname, 'src', 'index.html'))
+
+// Наружу открываем только https-ссылки: file://, javascript:, data: и
+// прочие схемы не должны попадать в системный браузер.
+function safeExternalUrl(raw) {
+  try {
+    const url = new URL(String(raw || '').trim())
+    if (url.protocol !== 'https:') return ''
+    if (url.username || url.password) return ''
+    return url.toString()
+  } catch {
+    return ''
+  }
+}
+
+// Навигация внутри приложения разрешена только на локальный index.html.
+function isInternalAppUrl(raw) {
+  try {
+    const url = new URL(String(raw || ''))
+    if (url.protocol !== 'file:') return false
+    const target = path.resolve(fileURLToPath(url))
+    return target.toLowerCase() === APP_INDEX_PATH.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 /**
  * CDN SoundCloud (playback.media-streaming.soundcloud.cloud, *.sndcdn.com)
  * не отдаёт Access-Control-Allow-Origin, из-за чего hls.js в renderer
@@ -3603,15 +3801,16 @@ function createWindow() {
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+    const safe = safeExternalUrl(url)
+    if (safe) shell.openExternal(safe)
     return { action: 'deny' }
   })
 
   win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) {
-      event.preventDefault()
-      if (/^https?:\/\//i.test(url)) shell.openExternal(url)
-    }
+    if (isInternalAppUrl(url)) return
+    event.preventDefault()
+    const safe = safeExternalUrl(url)
+    if (safe) shell.openExternal(safe)
   })
 
   win.on('closed', () => {
@@ -3744,6 +3943,7 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
     return {
       tracks: [],
       users: [],
+      playlists: [],
       next: false,
       youtube: {
         configured: false,
@@ -3757,13 +3957,20 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
   }
 
   const youtubeKey = String(config.youtubeApiKey || '').trim()
-  const [tracksResult, usersResult, youtubeResult] = await Promise.allSettled([
+  const [tracksResult, usersResult, playlistsResult, youtubeResult] = await Promise.allSettled([
     apiGet(
       `/search/tracks?q=${encodeURIComponent(query)}&limit=30&offset=${offset}&linked_partitioning=1`,
     ),
     apiGet(
       `/search/users?q=${encodeURIComponent(query)}&limit=12&offset=0&linked_partitioning=1`,
     ),
+    // Плейлисты показываем только на первой странице: отдельного
+    // листания секции в интерфейсе нет.
+    offset > 0
+      ? Promise.resolve({ collection: [] })
+      : apiGet(
+          `/search/playlists?q=${encodeURIComponent(query)}&limit=12&offset=0&linked_partitioning=1`,
+        ),
     // YouTube отдаём только для первой страницы: поиск в приложении
     // не листается, а дублировать выдачу при offset > 0 не нужно.
     offset > 0
@@ -3785,6 +3992,10 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
     usersResult.status === 'fulfilled' && usersResult.value
       ? usersResult.value
       : { collection: [] }
+  const playlistData =
+    playlistsResult.status === 'fulfilled' && playlistsResult.value
+      ? playlistsResult.value
+      : { collection: [] }
 
   const youtube =
     youtubeResult.status === 'fulfilled'
@@ -3801,6 +4012,7 @@ ipcMain.handle('sc:search', async (_event, { q, offset = 0 }) => {
   return {
     tracks: (data.collection || []).map(mapTrack).filter(Boolean),
     users: (userData.collection || []).map(mapUser).filter(Boolean),
+    playlists: normalizePlaylistCollection(playlistData),
     next: Boolean(data.next_href),
     youtube,
   }
@@ -3954,6 +4166,26 @@ ipcMain.handle('sc:user:tracks', async (_event, options = {}) => {
   return userTracks(userId, offset, limit, String(options.cursor || ''))
 })
 
+ipcMain.handle('sc:user:playlists', async (_event, options = {}) => {
+  const userId = Number(options.userId)
+  if (!userId) throw new Error('Не выбран профиль')
+  const offset = Math.max(Number(options.offset) || 0, 0)
+  const limit = Math.min(Math.max(Number(options.limit) || 30, 1), 50)
+  return userPlaylistsPage(userId, offset, limit, String(options.cursor || ''))
+})
+
+ipcMain.handle('sc:account:playlists', async (_event, options = {}) => {
+  const kind = options && options.kind === 'liked' ? 'liked' : 'own'
+  const offset = Math.max(Number(options && options.offset) || 0, 0)
+  const limit = Math.min(Math.max(Number(options && options.limit) || 50, 1), 100)
+  return accountPlaylistsPage(kind, offset, limit)
+})
+
+ipcMain.handle('sc:playlist', async (_event, options = {}) => {
+  const id = Number(options && (options.id || options.playlistId || options))
+  return getPlaylistData(id)
+})
+
 ipcMain.handle('sc:user:follow', async (_event, options = {}) => {
   const userId = Number(options.userId)
   if (!userId) throw new Error('Не выбран артист')
@@ -4006,8 +4238,8 @@ ipcMain.handle('sc:account:clear', () => {
 ipcMain.handle('sc:account:login', () => openSoundCloudLogin())
 
 ipcMain.handle('sc:account:logout', () => {
-  if (config.account && config.account.token) {
-    const { token, ...rest } = config.account
+  if (config.account && (config.account.token || config.account.tokenEnc)) {
+    const { token, tokenEnc, ...rest } = config.account
     saveConfig({ account: rest })
   }
   closeWriteWindow()
@@ -4212,8 +4444,9 @@ ipcMain.handle('win:action', (_event, action) => {
 })
 
 ipcMain.handle('app:open-external', async (_event, url) => {
-  if (/^https?:\/\//i.test(String(url))) await shell.openExternal(url)
-  return { ok: true }
+  const safe = safeExternalUrl(url)
+  if (safe) await shell.openExternal(safe)
+  return { ok: Boolean(safe) }
 })
 
 ipcMain.handle('app:check-updates', (_event, options = {}) =>
@@ -4742,6 +4975,7 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    migrateSecrets()
     Menu.setApplicationMenu(null)
     installMediaCorsBypass()
     await startMediaProxy()

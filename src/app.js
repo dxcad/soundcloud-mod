@@ -393,6 +393,12 @@ const state = {
   likesNext: false,
   likesLoaded: false,
   likesLoading: false,
+  libraryTab: 'tracks',
+  libraryPlaylists: [],
+  libraryLikedPlaylists: [],
+  libraryPlaylistsLoaded: false,
+  libraryPlaylistsLoading: false,
+  libraryPlaylistsError: '',
   wave: [],
   waveAt: 0,
   waveSeeds: [],
@@ -425,6 +431,10 @@ const state = {
   profileFollowings: [],
   profilePlaylists: [],
   profileFollowBusy: false,
+  playlist: null,
+  playlistId: '',
+  playlistTracks: [],
+  playlistLoading: false,
   profileSheet: null,
   pendingSeek: null,
   lyricsOpen: false,
@@ -570,20 +580,20 @@ function profileAgo(value) {
 
   const diff = Math.max(0, Date.now() - date.getTime())
   const minutes = Math.floor(diff / 60000)
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return minutes + (minutes === 1 ? ' minute ago' : ' minutes ago')
+  if (minutes < 1) return 'только что'
+  if (minutes < 60) return minutes + ' ' + plural(minutes, 'минуту', 'минуты', 'минут') + ' назад'
 
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return hours + (hours === 1 ? ' hour ago' : ' hours ago')
+  if (hours < 24) return hours + ' ' + plural(hours, 'час', 'часа', 'часов') + ' назад'
 
   const days = Math.floor(hours / 24)
-  if (days < 30) return days + (days === 1 ? ' day ago' : ' days ago')
+  if (days < 30) return days + ' ' + plural(days, 'день', 'дня', 'дней') + ' назад'
 
   const months = Math.floor(days / 30)
-  if (months < 12) return months + (months === 1 ? ' month ago' : ' months ago')
+  if (months < 12) return months + ' ' + plural(months, 'месяц', 'месяца', 'месяцев') + ' назад'
 
   const years = Math.floor(months / 12)
-  return years + (years === 1 ? ' year ago' : ' years ago')
+  return years + ' ' + plural(years, 'год', 'года', 'лет') + ' назад'
 }
 
 async function copyText(text) {
@@ -1868,6 +1878,7 @@ async function loginAccount() {
   try {
     const account = await api.accountLogin()
     state.account = account || (await api.accountGet())
+    resetLibraryCaches()
     renderAccountChip()
     renderAccountPanel()
     showToast('Вход выполнен: @' + ((state.account && state.account.username) || ''))
@@ -1882,9 +1893,12 @@ async function loginAccount() {
 async function logoutAuth() {
   try {
     state.account = (await api.accountLogout()) || null
+    resetLibraryCaches()
+    state.libraryTab = 'tracks'
     renderAccountChip()
     renderAccountPanel()
     setLikeUi(false, false)
+    if (state.view === 'likes') showLikes({ keepScroll: true })
     showToast('Выход из SoundCloud выполнен')
   } catch {
     showToast('Не удалось выйти из SoundCloud')
@@ -1905,6 +1919,7 @@ async function connectAccount() {
   try {
     const account = await api.accountResolve(value)
     state.account = await api.accountSet(account)
+    resetLibraryCaches()
     clearWave()
     renderAccountChip()
     syncLikeStatus(state.track)
@@ -1931,6 +1946,7 @@ async function disconnectAccount() {
   state.likesAt = 0
   state.likesNext = false
   state.likesLoaded = false
+  resetLibraryCaches()
   localStorage.removeItem(LIKES_KEY)
   clearWave()
   renderAccountChip()
@@ -1946,7 +1962,7 @@ async function syncLikes(options = {}) {
   if (!state.account || state.likesLoading) return
 
   if (!append && !force && state.likes.length) {
-    if (state.view === 'likes') renderLikes()
+    if (state.view === 'likes') renderLibraryContent()
     return
   }
 
@@ -1966,7 +1982,7 @@ async function syncLikes(options = {}) {
     state.likesAt = Date.now()
     state.likesLoaded = true
     writeLikesCache()
-    if (state.view === 'likes') renderLikes()
+    if (state.view === 'likes') renderLibraryContent()
     if (!silent && !append) {
       showToast('Лайки синхронизированы: ' + state.likes.length)
     }
@@ -1974,7 +1990,12 @@ async function syncLikes(options = {}) {
     if (!silent) showToast('Лайки: ' + ((err && err.message) || 'не удалось загрузить'))
     if (!state.likes.length) {
       state.likesLoaded = true
-      if (state.view === 'likes') renderLikesEmpty((err && err.message) || '')
+      if (state.view === 'likes' && state.libraryTab === 'tracks') {
+        renderLikesEmpty(
+          (err && err.message) || '',
+          $('#libraryContent', els.results) || els.results,
+        )
+      }
     }
   } finally {
     state.likesLoading = false
@@ -1982,7 +2003,15 @@ async function syncLikes(options = {}) {
   }
 }
 
-function showLikes() {
+function resetLibraryCaches() {
+  state.libraryPlaylists = []
+  state.libraryLikedPlaylists = []
+  state.libraryPlaylistsLoaded = false
+  state.libraryPlaylistsLoading = false
+  state.libraryPlaylistsError = ''
+}
+
+function showLikes(options = {}) {
   closeLyrics()
   state.view = 'likes'
   state.viewState = { type: 'likes' }
@@ -1990,17 +2019,16 @@ function showLikes() {
   els.hero.hidden = true
   els.results.hidden = false
   els.pageBack.hidden = true
-  els.main.scrollTop = 0
 
   if (!state.account) {
-    setPage('Лайки', '')
+    setPage('Библиотека', '')
     els.results.replaceChildren()
 
     const box = document.createElement('div')
     box.className = 'empty'
     box.innerHTML =
-      '<h3>Лайки из SoundCloud</h3>' +
-      '<p>Подключи профиль — здесь появятся треки, которым ты поставил лайк. Список обновляется автоматически.</p>'
+      '<h3>Библиотека SoundCloud</h3>' +
+      '<p>Подключи профиль — здесь появятся лайки, свои плейлисты и сохранённые подборки. Список обновляется автоматически.</p>'
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'btn primary'
@@ -2011,32 +2039,68 @@ function showLikes() {
     return
   }
 
-  setPage('Лайки', '@' + state.account.username)
+  setPage('Библиотека', '@' + state.account.username)
 
-  if (state.likes.length) {
-    renderLikes()
-  } else if (state.likesLoaded) {
-    renderLikesEmpty('')
-  } else {
-    els.results.replaceChildren()
-    const box = document.createElement('div')
-    box.className = 'empty'
-    box.innerHTML = '<h3>Загружаю лайки…</h3><p>Подтягиваю треки из твоего профиля SoundCloud.</p>'
-    els.results.appendChild(box)
-    syncLikes({ force: true, silent: true })
-  }
+  const tabs = document.createElement('div')
+  tabs.className = 'library-tabs'
+  tabs.setAttribute('role', 'tablist')
+  tabs.setAttribute('aria-label', 'Библиотека')
+  tabs.innerHTML =
+    `<button type="button" class="library-tab" role="tab" data-library-tab="tracks">Треки</button>` +
+    `<button type="button" class="library-tab" role="tab" data-library-tab="playlists">Плейлисты</button>`
+  tabs.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-library-tab]')
+    if (!button) return
+    const tab = button.dataset.libraryTab
+    if (!tab || tab === state.libraryTab) return
+    state.libraryTab = tab
+    updateLibraryTabs()
+    renderLibraryContent()
+  })
+
+  const content = document.createElement('div')
+  content.className = 'library-content'
+  content.id = 'libraryContent'
+
+  els.results.replaceChildren(tabs, content)
+  updateLibraryTabs()
+  renderLibraryContent()
+  if (!options.keepScroll) els.main.scrollTop = 0
 }
 
-function renderLikes() {
+function updateLibraryTabs() {
+  $$('[data-library-tab]', els.results).forEach((tab) => {
+    const active = tab.dataset.libraryTab === state.libraryTab
+    tab.classList.toggle('active', active)
+    tab.setAttribute('aria-selected', active ? 'true' : 'false')
+  })
+}
+
+function renderLibraryContent() {
+  const content = $('#libraryContent', els.results)
+  if (!content) return
+  if (state.libraryTab === 'playlists') renderLibraryPlaylists(content)
+  else renderLibraryTracks(content)
+}
+
+function renderLibraryTracks(host) {
   const tracks = state.likes
   if (!tracks.length) {
-    renderLikesEmpty('')
+    if (state.likesLoaded) {
+      renderLikesEmpty('', host)
+    } else {
+      host.replaceChildren()
+      const box = document.createElement('div')
+      box.className = 'empty'
+      box.innerHTML =
+        '<h3>Загружаю лайки…</h3><p>Подтягиваю треки из твоего профиля SoundCloud.</p>'
+      host.appendChild(box)
+      syncLikes({ force: true, silent: true })
+    }
     return
   }
 
   state.queue = tracks.slice()
-  els.hero.hidden = true
-  els.results.hidden = false
 
   const fragment = document.createDocumentFragment()
   const rows = document.createElement('div')
@@ -2052,13 +2116,13 @@ function renderLikes() {
     fragment.appendChild(more)
   }
 
-  els.results.replaceChildren(fragment)
+  host.replaceChildren(fragment)
   mountLazyList(rows, tracks, (track, index) => makeRow(track, index), { key: 'likes' })
   markRows()
 }
 
-function renderLikesEmpty(message) {
-  els.results.replaceChildren()
+function renderLikesEmpty(message, host = els.results) {
+  host.replaceChildren()
   const box = document.createElement('div')
   box.className = 'empty'
   box.innerHTML =
@@ -2070,7 +2134,91 @@ function renderLikesEmpty(message) {
   button.textContent = 'Обновить'
   button.addEventListener('click', () => syncLikes({ force: true }))
   box.appendChild(button)
-  els.results.appendChild(box)
+  host.appendChild(box)
+}
+
+function libraryPlaylistSection(title, playlists) {
+  const section = document.createElement('section')
+  section.className = 'library-section'
+  const head = document.createElement('div')
+  head.className = 'profile-section-head'
+  head.innerHTML = `<h3>${esc(title)}</h3><span>${fmtCount(playlists.length)}</span>`
+  section.appendChild(head)
+
+  if (!playlists.length) {
+    const empty = document.createElement('p')
+    empty.className = 'profile-empty'
+    empty.textContent = title === 'Мне нравятся' ? 'Пока нет лайкнутых плейлистов.' : 'Пока нет своих плейлистов.'
+    section.appendChild(empty)
+    return section
+  }
+
+  const grid = document.createElement('div')
+  grid.className = 'profile-playlists'
+  playlists.forEach((playlist) => grid.appendChild(makePlaylistCard(playlist)))
+  section.appendChild(grid)
+  return section
+}
+
+function renderLibraryPlaylists(host) {
+  if (!state.libraryPlaylistsLoaded) {
+    if (state.libraryPlaylistsError) {
+      host.replaceChildren()
+      const box = document.createElement('div')
+      box.className = 'empty'
+      box.innerHTML =
+        '<h3>Не удалось загрузить плейлисты</h3>' +
+        `<p>${esc(state.libraryPlaylistsError)}</p>`
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'btn'
+      button.textContent = 'Повторить'
+      button.addEventListener('click', () => syncLibraryPlaylists({ force: true }))
+      box.appendChild(button)
+      host.appendChild(box)
+      return
+    }
+
+    host.replaceChildren()
+    const box = document.createElement('div')
+    box.className = 'empty'
+    box.innerHTML =
+      '<h3>Загружаю плейлисты…</h3><p>Собираю твои плейлисты и сохранённые подборки SoundCloud.</p>'
+    host.appendChild(box)
+    syncLibraryPlaylists()
+    return
+  }
+
+  const fragment = document.createDocumentFragment()
+  fragment.appendChild(libraryPlaylistSection('Мои плейлисты', state.libraryPlaylists))
+  fragment.appendChild(libraryPlaylistSection('Мне нравятся', state.libraryLikedPlaylists))
+  host.replaceChildren(fragment)
+}
+
+async function syncLibraryPlaylists(options = {}) {
+  if (!state.account || state.libraryPlaylistsLoading) return
+  if (state.libraryPlaylistsLoaded && !options.force) {
+    renderLibraryContent()
+    return
+  }
+
+  state.libraryPlaylistsLoading = true
+  state.libraryPlaylistsError = ''
+  try {
+    const own = await api.accountPlaylists({ kind: 'own', limit: 50 })
+    let liked = { playlists: [] }
+    try {
+      liked = await api.accountPlaylists({ kind: 'liked', limit: 50 })
+    } catch {}
+    state.libraryPlaylists = own.playlists || []
+    state.libraryLikedPlaylists = liked.playlists || []
+    state.libraryPlaylistsLoaded = true
+  } catch (err) {
+    state.libraryPlaylistsError = errorText(err, 'SoundCloud не отдал список плейлистов.')
+  } finally {
+    state.libraryPlaylistsLoading = false
+    if (state.view === 'likes' && state.libraryTab === 'playlists') renderLibraryContent()
+  }
 }
 
 /* ---------------------------------------------------------------- миксы */
@@ -2379,11 +2527,18 @@ function restoreView(descriptor) {
       descriptor.users || [],
       descriptor.title || 'Поиск',
       descriptor.sub || '',
-      { scroll: descriptor.scroll, youtube: descriptor.youtube || null },
+      {
+        scroll: descriptor.scroll,
+        youtube: descriptor.youtube || null,
+        playlists: descriptor.playlists || [],
+      },
     )
     return
   } else if (descriptor.type === 'profile') {
     showProfile(descriptor.id, { scroll: descriptor.scroll })
+    return
+  } else if (descriptor.type === 'playlist') {
+    showPlaylist(descriptor.id, { scroll: descriptor.scroll })
     return
   } else if (descriptor.type === 'artist') {
     showArtist(descriptor.id, { scroll: descriptor.scroll })
@@ -3347,10 +3502,11 @@ function makeProfileTrackRow(track, index, list) {
   return row
 }
 
-function makeProfilePlaylistCard(playlist) {
+function makePlaylistCard(playlist) {
   const card = document.createElement('button')
   card.type = 'button'
   card.className = 'pf-playlist'
+  card.dataset.playlist = String(playlist.id)
   card.innerHTML =
     `<span class="pf-playlist-cover">${
       playlist.artwork
@@ -3358,12 +3514,10 @@ function makeProfilePlaylistCard(playlist) {
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" /></svg>'
     }</span>` +
     `<span class="pf-playlist-title">${esc(playlist.title)}</span>` +
-    `<span class="pf-playlist-meta">${fmtCount(playlist.trackCount)} ${plural(playlist.trackCount, 'track', 'tracks', 'tracks')}${playlist.createdAt ? ' · ' + esc(profileAgo(playlist.createdAt)) : ''}</span>`
+    `<span class="pf-playlist-author">${esc(playlist.user)}</span>` +
+    `<span class="pf-playlist-meta">${fmtCount(playlist.trackCount)} ${plural(playlist.trackCount, 'трек', 'трека', 'треков')}${playlist.createdAt ? ' · ' + esc(profileAgo(playlist.createdAt)) : ''}</span>`
 
-  card.addEventListener('click', () => {
-    if (playlist.permalink) api.openExternal(playlist.permalink).catch(() => {})
-    else showToast('У плейлиста нет ссылки SoundCloud')
-  })
+  card.addEventListener('click', () => openPlaylist(playlist.id))
 
   card.querySelectorAll('img').forEach((img) => {
     img.addEventListener('error', () => img.remove())
@@ -3372,10 +3526,195 @@ function makeProfilePlaylistCard(playlist) {
   return card
 }
 
+function makeProfilePlaylistCard(playlist) {
+  return makePlaylistCard(playlist)
+}
+
 function playProfileList(list, index, seekRatio) {
   if (!Array.isArray(list) || !list[index]) return
   state.queue = list.slice()
   playIndex(index, seekRatio)
+}
+
+/* ------------------------------------------------------------- плейлисты */
+
+function openPlaylist(playlistId) {
+  const id = String(playlistId || '')
+  if (!id) return
+
+  closeLyrics()
+  closeProfileSheet()
+
+  const current = state.viewState
+  if (current && current.type === 'playlist' && String(current.id) === id) {
+    els.main.scrollTop = 0
+    return
+  }
+
+  if (current) {
+    state.backStack.push({ ...current, scroll: els.main.scrollTop })
+    if (state.backStack.length > 30) state.backStack.shift()
+  }
+
+  showPlaylist(id)
+}
+
+async function showPlaylist(playlistId, options = {}) {
+  const id = String(playlistId || '')
+  if (!id) return
+
+  closeLyrics()
+  closeProfileSheet()
+
+  state.view = 'playlist'
+  state.viewState = { type: 'playlist', id }
+  state.playlistId = id
+  state.playlist = null
+  state.playlistTracks = []
+  state.playlistLoading = true
+
+  els.hero.hidden = true
+  els.results.hidden = false
+  els.pageBack.hidden = false
+  setPage('Плейлист', 'Загрузка…')
+  renderPlaylistLoading()
+
+  try {
+    const result = await api.playlist({ id })
+    if (state.view !== 'playlist' || state.playlistId !== id) return
+    if (!result || !result.playlist) throw new Error('Плейлист не найден')
+
+    state.playlist = result.playlist
+    state.playlistTracks = result.tracks || []
+    state.queue = state.playlistTracks.slice()
+    renderPlaylist()
+
+    if (options.scroll) {
+      requestAnimationFrame(() => {
+        els.main.scrollTop = Number(options.scroll) || 0
+      })
+    } else {
+      els.main.scrollTop = 0
+    }
+  } catch (err) {
+    if (state.view !== 'playlist' || state.playlistId !== id) return
+    els.pageBack.hidden = false
+    showEmpty(
+      'Не удалось открыть плейлист',
+      errorText(err, 'SoundCloud не отдал треки этого плейлиста.'),
+    )
+  } finally {
+    if (state.view === 'playlist' && state.playlistId === id) state.playlistLoading = false
+  }
+}
+
+function renderPlaylistLoading() {
+  els.results.replaceChildren()
+  const page = document.createElement('div')
+  page.className = 'playlist-page playlist-page-loading'
+  page.innerHTML =
+    '<div class="playlist-hero-sk">' +
+    '<div class="sk playlist-cover-sk"></div>' +
+    '<div class="playlist-hero-sk-info">' +
+    '<div class="sk line" style="width:90px;height:12px"></div>' +
+    '<div class="sk line" style="width:62%;height:32px"></div>' +
+    '<div class="sk line" style="width:36%;height:13px"></div>' +
+    '<div class="sk line" style="width:180px;height:38px;border-radius:999px"></div>' +
+    '</div></div>' +
+    Array.from({ length: 6 }, () => {
+      return (
+        '<div class="sk-row">' +
+        '<div class="sk circle"></div>' +
+        '<div class="sk cover"></div>' +
+        '<div><div class="sk line" style="width:46%;margin-bottom:7px"></div><div class="sk line" style="width:26%;opacity:.7"></div></div>' +
+        '<div class="sk line" style="width:42px"></div>' +
+        '</div>'
+      )
+    }).join('')
+  els.results.appendChild(page)
+}
+
+function renderPlaylist() {
+  const playlist = state.playlist
+  if (!playlist) return
+
+  const tracks = state.playlistTracks
+  const kind = playlist.isAlbum ? 'Альбом' : 'Плейлист'
+  const author = playlist.userId
+    ? `<button type="button" class="artist-link playlist-author" data-user="${esc(playlist.userId)}">${esc(playlist.user)}</button>`
+    : `<span class="playlist-author">${esc(playlist.user)}</span>`
+  const meta = [
+    `${fmtCount(tracks.length || playlist.trackCount)} ${plural(tracks.length || playlist.trackCount, 'трек', 'трека', 'треков')}`,
+    playlist.createdAt ? fmtDate(playlist.createdAt) : '',
+  ].filter(Boolean)
+
+  const page = document.createElement('div')
+  page.className = 'playlist-page'
+  page.innerHTML =
+    '<section class="playlist-hero">' +
+    `<span class="playlist-cover">${
+      playlist.artwork
+        ? `<img src="${esc(playlist.artwork)}" alt="" />`
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12a3 3 0 1 1-2-2.83V8.2L11 9.6V18a3 3 0 1 1-2-2.83V18Z" /></svg>'
+    }</span>` +
+    '<div class="playlist-hero-info">' +
+    `<span class="playlist-kind">${kind}</span>` +
+    `<h2 class="playlist-title">${esc(playlist.title)}</h2>` +
+    `<div class="playlist-byline">${author}<span class="playlist-dot">·</span><span>${esc(meta.join(' · '))}</span></div>` +
+    '<div class="playlist-actions">' +
+    `<button type="button" class="btn primary" id="playlistPlay"${tracks.length ? '' : ' disabled'}>Слушать всё</button>` +
+    `<button type="button" class="btn" id="playlistShuffle"${tracks.length ? '' : ' disabled'}>Перемешать</button>` +
+    (playlist.permalink
+      ? '<button type="button" class="text-btn playlist-external" id="playlistExternal">На SoundCloud</button>'
+      : '') +
+    '</div>' +
+    '</div>' +
+    '</section>' +
+    (tracks.length
+      ? '<div class="list playlist-track-list" id="playlistTrackList"></div>'
+      : '<div class="empty playlist-empty"><h3>В плейлисте пока нет треков</h3><p>SoundCloud не вернул ни одного доступного трека.</p></div>')
+
+  els.results.replaceChildren(page)
+  setPage(kind, playlist.title)
+  els.pageBack.hidden = false
+
+  const play = $('#playlistPlay', page)
+  if (play) play.addEventListener('click', () => startPlaylist(false))
+  const shuffle = $('#playlistShuffle', page)
+  if (shuffle) shuffle.addEventListener('click', () => startPlaylist(true))
+  const external = $('#playlistExternal', page)
+  if (external) {
+    external.addEventListener('click', () => api.openExternal(playlist.permalink).catch(() => {}))
+  }
+  const authorButton = $('.playlist-author', page)
+  if (authorButton) authorButton.addEventListener('click', () => openArtist(playlist.userId))
+
+  page.querySelectorAll('img').forEach((img) => {
+    img.addEventListener('error', () => img.remove())
+  })
+
+  const host = $('#playlistTrackList', page)
+  if (host) {
+    mountLazyList(host, tracks, (track, index) => makeRow(track, index), {
+      key: 'playlist:' + String(playlist.id),
+    })
+    markRows()
+  }
+}
+
+function startPlaylist(shuffle) {
+  const tracks = state.playlistTracks.slice()
+  if (!tracks.length) return
+  if (shuffle) {
+    for (let i = tracks.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      const item = tracks[i]
+      tracks[i] = tracks[j]
+      tracks[j] = item
+    }
+  }
+  state.queue = tracks
+  playIndex(0)
 }
 
 function renderProfileSide() {
@@ -4034,7 +4373,10 @@ async function doSearch(rawQuery) {
       }))
       const tracks = deduplicateTracks([...soundcloudTracks, ...youtubeTracks])
 
-      renderSearchResults(tracks, users, 'Поиск', query, { youtube })
+      renderSearchResults(tracks, users, 'Поиск', query, {
+        youtube,
+        playlists: result.playlists || [],
+      })
     }
   } catch (err) {
     showEmpty('Ошибка запроса', (err && err.message) || 'Не удалось получить данные от SoundCloud.')
@@ -4047,10 +4389,12 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
   closeLyrics()
   state.view = 'home'
   state.queue = tracks
+  const playlists = options.playlists || []
   state.viewState = {
     type: 'search',
     tracks: tracks.slice(),
     users: users.slice(),
+    playlists: playlists.slice(),
     title,
     sub,
     youtube: options.youtube || null,
@@ -4096,6 +4440,20 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
     fragment.appendChild(section)
   }
 
+  if (playlists.length) {
+    const section = document.createElement('section')
+    section.className = 'search-playlists'
+    const head = document.createElement('div')
+    head.className = 'profile-section-head'
+    head.innerHTML = `<h3>Плейлисты</h3><span>${fmtCount(playlists.length)}</span>`
+    section.appendChild(head)
+    const grid = document.createElement('div')
+    grid.className = 'profile-playlists'
+    playlists.forEach((playlist) => grid.appendChild(makePlaylistCard(playlist)))
+    section.appendChild(grid)
+    fragment.appendChild(section)
+  }
+
   if (tracks.length) {
     const section = document.createElement('section')
     section.className = 'search-tracks'
@@ -4107,7 +4465,7 @@ function renderSearchResults(tracks, users, title, sub, options = {}) {
     tracksHost.className = 'list'
     section.appendChild(tracksHost)
     fragment.appendChild(section)
-  } else if (!users.length) {
+  } else if (!users.length && !playlists.length) {
     const box = document.createElement('div')
     box.className = 'empty'
     box.innerHTML =
@@ -4448,8 +4806,11 @@ function applyLikeToCaches(track, liked) {
   writeWaveCache()
   renderWaveCta()
 
-  if (state.view === 'likes') renderLikes()
-  else if (state.view === 'wave') renderWave()
+  if (state.view === 'likes') {
+    if (state.libraryTab === 'tracks') renderLibraryContent()
+  } else if (state.view === 'wave') {
+    renderWave()
+  }
 }
 
 async function toggleLike() {
@@ -4764,6 +5125,8 @@ function visualizerFrame(timestamp) {
   vizRaf = requestAnimationFrame(visualizerFrame)
 }
 
+// При выключенном визуализаторе rAF-цикл не запускается вовсе, а при
+// скрытом окне / reduced motion — останавливается и сбрасывает полосы.
 function syncVisualizerLoop() {
   if (visualizerActive()) {
     if (!vizRaf) vizRaf = requestAnimationFrame(visualizerFrame)

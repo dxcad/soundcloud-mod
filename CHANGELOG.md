@@ -1,0 +1,71 @@
+# Changelog
+
+## 1.6.1 — 5 декабря 2026
+
+### Русский
+
+#### Плейлисты и альбомы
+
+- Полноценные плейлисты вместо перехода на сайт: вкладки **Playlists** и **Albums** в профиле открывают собственный экран приложения.
+- Глобальный поиск теперь ищет не только треки и пользователей, но и плейлисты SoundCloud.
+- В **Библиотеке** появились вкладки «Треки» и «Плейлисты»: свои плейлисты и сохранённые подборки загружаются через `/me/playlists` и `/me/likes/playlists`.
+- Новый экран плейлиста: обложка, название, автор, количество треков, полный список композиций, кнопки «Слушать всё» и «Перемешать».
+- Карточки плейлистов показывают обложку, название, автора и число треков; треки открываются в плеере без перехода в браузер.
+
+#### Производительность и энергопотребление
+
+- Прогресс трека обновляется напрямую через DOM (`transform`/`clip-path`) без перерисовки интерфейса.
+- Текстовый таймер пересчитывается строго один раз в секунду, а не на каждом `timeupdate`.
+- Визуализатор и фоновые эффекты ограничены **30 FPS**; при выключенном визуализаторе `requestAnimationFrame` полностью останавливается.
+- Убраны постоянные анимации `box-shadow` и градиентов у неактивных элементов; пульсация переведена на `transform`/`opacity`.
+- `backdrop-filter` ограничен для крупных панелей и полностью убран у полноэкранных затемнений.
+- Списки треков рендерятся лениво, поэтому большие плейлисты не создают сотни DOM-узлов сразу.
+
+#### Безопасность
+
+- OAuth-токен SoundCloud и ключ YouTube API хранятся только локально в зашифрованном виде через Electron `safeStorage`; старые открытые значения автоматически мигрируют при первом запуске.
+- Токен не передаётся в renderer — интерфейс получает только флаг авторизации.
+- Внешние ссылки открываются только в системном браузере и только по схеме `https://`; `file://`, `javascript:`, `data:` и другие схемы блокируются.
+- Сохранены `contextIsolation: true`, `nodeIntegration: false` и `sandbox: true`; навигация внутри окна разрешена только на локальный `index.html`.
+- Названия треков, плейлистов, профили, описания и тексты песен экранируются перед вставкой в HTML.
+
+#### Миксы и оформление
+
+- Улучшен анти-повтор миксов: история прослушиваний учитывается между поколениями, дубликаты и треки тех же исполнителей подряд отсекаются.
+- Цветные бейджи источников SoundCloud/YouTube следуют акцентному цвету выбранной темы.
+- Аккуратные исправления интерфейса: навигация назад из плейлиста, состояние вкладок библиотеки, карточки профиля и пустые состояния.
+
+### English
+
+#### Playlists and albums
+
+- Full in-app playlists: the **Playlists** and **Albums** profile tabs now open a native view instead of the SoundCloud website.
+- Global search now returns SoundCloud playlists alongside tracks and users.
+- **Library** has «Tracks» and «Playlists» tabs, loading the user's own playlists and liked playlists via `/me/playlists` and `/me/likes/playlists`.
+- New playlist screen with cover, title, author, track count, a complete clickable track list, and «Play all» / «Shuffle» actions.
+- Playlist cards show cover, title, author and track count; tracks play in the app without opening a browser.
+
+#### Performance and power usage
+
+- Playback progress is updated directly through the DOM (`transform`/`clip-path`) with no UI re-render.
+- The text timer updates strictly once per second instead of on every `timeupdate`.
+- Visualizer and background effects are capped at **30 FPS**; `requestAnimationFrame` stops completely when the visualizer is off.
+- Removed constant `box-shadow` and gradient animations from idle elements; pulsing now uses `transform`/`opacity`.
+- `backdrop-filter` is capped on large panels and removed from full-screen overlays.
+- Track lists render lazily, so large playlists do not create hundreds of DOM nodes at once.
+
+#### Security
+
+- The SoundCloud OAuth token and YouTube API key are stored locally only, encrypted with Electron `safeStorage`; legacy plaintext values are migrated automatically on first launch.
+- The token is never exposed to the renderer — the UI only receives an authenticated flag.
+- External links open only in the system browser and only with the `https://` scheme; `file://`, `javascript:`, `data:` and other schemes are blocked.
+- Kept `contextIsolation: true`, `nodeIntegration: false` and `sandbox: true`; in-window navigation is limited to the local `index.html`.
+- Track names, playlist titles, profiles, descriptions and lyrics are escaped before HTML insertion.
+
+#### Mixes and appearance
+
+- Smarter Mixes anti-repeat: listening history persists across generations, duplicate tracks and adjacent same-artist entries are filtered out.
+- SoundCloud/YouTube source badges now follow the active theme accent.
+- UI fixes for playlist back navigation, library tab state, profile cards and empty states.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.1.exe` · `SoundCloud Mod-Portable-1.6.1.exe`

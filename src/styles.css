@@ -245,24 +245,23 @@ html[data-bg]:not([data-bg="default"]) .window {
 }
 
 html[data-bg]:not([data-bg="default"]) .topbar {
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
-  backdrop-filter: blur(22px) saturate(1.08);
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+  backdrop-filter: blur(14px) saturate(1.08);
 }
 
 html[data-bg]:not([data-bg="default"]) .player {
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--bg-2) 76%, transparent),
-    color-mix(in srgb, var(--bg) 90%, transparent)
+    color-mix(in srgb, var(--bg-2) 80%, transparent),
+    color-mix(in srgb, var(--bg) 92%, transparent)
   );
-  backdrop-filter: blur(26px) saturate(1.08);
+  backdrop-filter: blur(14px) saturate(1.08);
 }
 
 html[data-bg]:not([data-bg="default"]) .settings-view {
   background:
     radial-gradient(900px 460px at 12% -10%, var(--glow-a), transparent 60%),
-    color-mix(in srgb, var(--bg) 84%, transparent);
-  backdrop-filter: blur(30px) saturate(1.06);
+    color-mix(in srgb, var(--bg) 92%, transparent);
 }
 
 /* --------------------------------------------------------------- top bar */
@@ -276,8 +275,8 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
   gap: 18px;
   padding: 0 14px 0 20px;
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 75%, transparent);
-  backdrop-filter: blur(18px);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(14px);
   z-index: 6;
 }
 
@@ -747,8 +746,6 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
 .sk {
   border-radius: 8px;
   background: linear-gradient(90deg, var(--bg-2) 25%, var(--bg-3) 50%, var(--bg-2) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.4s linear infinite;
 }
 
 .sk.circle {
@@ -801,7 +798,7 @@ html[data-bg]:not([data-bg="default"]) .settings-view {
     color-mix(in srgb, var(--bg-2) 94%, transparent),
     color-mix(in srgb, var(--bg) 99%, transparent)
   );
-  backdrop-filter: blur(24px);
+  backdrop-filter: blur(14px);
 }
 
 .wave {
@@ -1729,21 +1726,15 @@ code {
   }
 }
 
-@keyframes shimmer {
-  to {
-    background-position: -200% 0;
-  }
-}
-
 @keyframes pulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-  70% {
-    box-shadow: 0 0 0 9px color-mix(in srgb, var(--accent) 0%, transparent);
-  }
+  0%,
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 0%, transparent);
+    opacity: 0.55;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
   }
 }
 
@@ -2847,8 +2838,7 @@ body.line-progress .wave-line-fill {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(2px);
+  background: rgba(0, 0, 0, 0.58);
   animation: fade 0.15s ease both;
 }
 
@@ -3532,8 +3522,7 @@ body.hide-promo [data-promo] {
   pointer-events: none;
   background:
     radial-gradient(72% 54% at 50% 18%, rgba(255, 255, 255, 0.065), transparent 62%),
-    linear-gradient(180deg, rgba(9, 9, 10, 0.5) 0%, rgba(9, 9, 10, 0.76) 54%, rgba(9, 9, 10, 0.95) 100%);
-  backdrop-filter: blur(5px);
+    linear-gradient(180deg, rgba(9, 9, 10, 0.58) 0%, rgba(9, 9, 10, 0.82) 54%, rgba(9, 9, 10, 0.96) 100%);
 }
 
 .lyrics-head {
@@ -4021,8 +4010,7 @@ body.hide-promo [data-promo] {
 .lyrics-editor-veil {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(12px);
+  background: rgba(0, 0, 0, 0.72);
 }
 
 .lyrics-editor-card {
@@ -4899,8 +4887,8 @@ body.compact .lyrics-line.active {
   padding: 5px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
-  background: color-mix(in srgb, var(--bg-2) 92%, transparent);
-  backdrop-filter: blur(18px);
+  background: color-mix(in srgb, var(--bg-2) 94%, transparent);
+  backdrop-filter: blur(10px);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
 
@@ -5004,14 +4992,216 @@ body.compact .lyrics-line.active {
   font-size: 10.5px;
 }
 
+.pf-playlist-author {
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Библиотека */
+
+.library-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.library-tab {
+  position: relative;
+  padding: 9px 14px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.library-tab::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.library-tab:hover {
+  color: var(--text);
+}
+
+.library-tab.active {
+  color: var(--accent);
+}
+
+.library-tab.active::after {
+  background: var(--accent);
+  transform: scaleX(1);
+}
+
+.library-section {
+  margin-bottom: 28px;
+}
+
+.library-content > .empty {
+  margin-top: 8px;
+}
+
+/* Плейлист */
+
+.playlist-page {
+  padding-bottom: 44px;
+}
+
+.playlist-hero {
+  display: flex;
+  align-items: flex-end;
+  gap: 26px;
+  padding: 6px 0 26px;
+}
+
+.playlist-cover {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 190px;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--bg-3), var(--bg-2));
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
+  color: var(--muted-2);
+}
+
+.playlist-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.playlist-cover svg {
+  width: 64px;
+  height: 64px;
+  fill: currentColor;
+}
+
+.playlist-hero-info {
+  min-width: 0;
+  padding-bottom: 4px;
+}
+
+.playlist-kind {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+}
+
+.playlist-title {
+  margin: 6px 0 10px;
+  color: var(--text);
+  font-size: clamp(28px, 4.2vw, 52px);
+  line-height: 1.02;
+  letter-spacing: -1.4px;
+  overflow-wrap: anywhere;
+}
+
+.playlist-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.playlist-author {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.playlist-author:hover {
+  color: var(--accent);
+}
+
+.playlist-dot {
+  color: var(--muted-2);
+}
+
+.playlist-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.playlist-external {
+  margin-left: 4px;
+}
+
+.playlist-track-list {
+  margin-top: 4px;
+}
+
+.playlist-page-loading .playlist-hero-sk {
+  display: flex;
+  align-items: flex-end;
+  gap: 26px;
+  padding: 6px 0 26px;
+}
+
+.playlist-cover-sk {
+  flex: 0 0 auto;
+  width: 190px;
+  height: 190px;
+  border-radius: 14px;
+}
+
+.playlist-hero-sk-info {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 8px;
+}
+
+@media (max-width: 720px) {
+  .playlist-hero,
+  .playlist-page-loading .playlist-hero-sk {
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .playlist-cover,
+  .playlist-cover-sk {
+    width: 120px;
+    height: 120px;
+  }
+}
+
 /* Сайдбар */
 
 .pf-side-card {
   padding: 13px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--bg-2) 56%, transparent);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--bg-2) 62%, transparent);
 }
 
 .pf-counters {
@@ -5397,8 +5587,7 @@ body.compact .lyrics-line.active {
 .profile-sheet-veil {
   position: absolute;
   inset: 0;
-  background: color-mix(in srgb, var(--bg) 68%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
 }
 
 .profile-sheet-panel {
@@ -5409,8 +5598,8 @@ body.compact .lyrics-line.active {
   max-height: min(76vh, 680px);
   border: 1px solid var(--line-strong);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-2) 90%, transparent);
-  backdrop-filter: blur(24px);
+  background: color-mix(in srgb, var(--bg-2) 94%, transparent);
+  backdrop-filter: blur(12px);
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
@@ -5874,8 +6063,8 @@ select {
   position: relative;
   z-index: 3;
   background: color-mix(in srgb, var(--bg) calc(var(--panel-alpha) * 100%), transparent);
-  backdrop-filter: blur(var(--glass-blur)) saturate(1.08);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.08);
+  backdrop-filter: blur(clamp(0px, var(--glass-blur), 14px)) saturate(1.08);
+  -webkit-backdrop-filter: blur(clamp(0px, var(--glass-blur), 14px)) saturate(1.08);
 }
 
 .player {
@@ -5886,8 +6075,8 @@ select {
     color-mix(in srgb, var(--bg-2) calc(var(--panel-alpha) * 100%), transparent),
     color-mix(in srgb, var(--bg-1) calc(var(--panel-alpha) * 100%), transparent)
   );
-  backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.15);
+  backdrop-filter: blur(clamp(0px, var(--glass-blur), 14px)) saturate(1.15);
+  -webkit-backdrop-filter: blur(clamp(0px, var(--glass-blur), 14px)) saturate(1.15);
 }
 
 .settings-view {
@@ -5898,22 +6087,22 @@ select {
 
 .settings-nav {
   background: color-mix(in srgb, var(--bg-1) calc(var(--panel-alpha) * 100%), transparent);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(clamp(0px, var(--glass-blur), 10px));
+  -webkit-backdrop-filter: blur(clamp(0px, var(--glass-blur), 10px));
 }
 
 .searchbar {
   background: color-mix(in srgb, var(--bg-3) calc(var(--panel-alpha) * 100%), transparent);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(clamp(0px, var(--glass-blur), 10px));
+  -webkit-backdrop-filter: blur(clamp(0px, var(--glass-blur), 10px));
 }
 
 .theme-card,
 .bg-card,
 .preset-card {
   background: color-mix(in srgb, var(--bg-2) calc(var(--panel-alpha) * 100%), transparent);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(clamp(0px, var(--glass-blur), 8px));
+  -webkit-backdrop-filter: blur(clamp(0px, var(--glass-blur), 8px));
 }
 
 .pf-card,
@@ -6219,11 +6408,7 @@ html[data-viz="bars"] .player-viz .viz-bars i {
 
 html[data-viz="pulse"] .cover {
   transform: scale(var(--bass-scale, 1));
-  box-shadow:
-    0 0 calc(8px + var(--bass-level, 0) * 34px)
-      color-mix(in srgb, var(--accent) 48%, transparent),
-    0 0 calc(2px + var(--bass-level, 0) * 9px) var(--accent);
-  transition: transform 0.08s linear, box-shadow 0.12s linear;
+  transition: transform 0.08s linear;
 }
 
 html[data-viz="pulse"] .cover {
