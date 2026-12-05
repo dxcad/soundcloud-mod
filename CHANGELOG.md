@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6.2 — 5 декабря 2026
+
+### Русский
+
+#### Исправления
+
+- Исправлен экран плейлиста: треки после первых пяти больше не отображаются как «Без названия», «Неизвестный автор» и `0:00`.
+- Недостающие метаданные дозагружаются пачками по 50 через `/tracks?ids=...` и объединяются с исходным плейлистом в правильном порядке.
+- Пока идёт дозагрузка, вместо пустых строк показывается скелетон и статус «Загружаю треки плейлиста…».
+
+### English
+
+#### Fixes
+
+- Fixed the playlist screen: tracks after the first five no longer appear as “Untitled”, “Unknown artist” and `0:00`.
+- Missing metadata is fetched in chunks of 50 via `/tracks?ids=...` and merged back into the original playlist order.
+- A skeleton and a “Loading playlist tracks…” status are shown while the metadata is being fetched.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.2.exe` · `SoundCloud Mod-Portable-1.6.2.exe`
+
 ## 1.6.1 — 5 декабря 2026
 
 ### Русский
