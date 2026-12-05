@@ -19,10 +19,7 @@
         <div class="app-backdrop-veil"></div>
       </div>
 
-      <div class="fx-layer" id="fxLayer" aria-hidden="true">
-        <div class="fx-grain"></div>
-        <div class="fx-particles" id="fxParticles"></div>
-      </div>
+      <canvas class="fx-canvas" id="fxCanvas" aria-hidden="true"></canvas>
 
       <header class="topbar">
         <button class="brand" id="homeBtn" title="На главную">
@@ -59,15 +56,6 @@
           <button class="account-chip" id="accountBtn" title="Аккаунт SoundCloud">
             <span class="account-avatar" id="accountAvatar"></span>
             <span class="account-name" id="accountName">Войти</span>
-          </button>
-          <button class="wbtn palette-btn" id="appearanceBtn" title="Темы и фоны">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3.2a8.8 8.8 0 1 0 0 17.6h1.2a1.8 1.8 0 0 0 .5-3.52 1.8 1.8 0 0 1 .5-3.52h2.03A4.57 4.57 0 0 0 20.8 9.2C20.8 5.9 16.86 3.2 12 3.2Z" />
-              <circle cx="7.6" cy="10" r="1.05" fill="currentColor" stroke="none" />
-              <circle cx="10.4" cy="7.1" r="1.05" fill="currentColor" stroke="none" />
-              <circle cx="14.2" cy="7.5" r="1.05" fill="currentColor" stroke="none" />
-              <circle cx="7.9" cy="13.6" r="1.05" fill="currentColor" stroke="none" />
-            </svg>
           </button>
           <button class="wbtn" id="settingsBtn" title="Настройки">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
@@ -154,13 +142,6 @@
 
             <div class="lyrics-head-side">
               <span class="lyrics-source" id="lyricsSource" hidden></span>
-              <button type="button" class="lyrics-edit" id="lyricsAiHeader" title="Распознать текст через ИИ" aria-label="Распознать текст через ИИ">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 3.4l1.5 4.1 4.1 1.5-4.1 1.5L12 14.6l-1.5-4.1L6.4 9l4.1-1.5L12 3.4Z" />
-                  <path d="M18.2 14.2l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z" />
-                  <path d="M5.4 14.6l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7.7-1.9Z" />
-                </svg>
-              </button>
               <button type="button" class="lyrics-edit" id="lyricsEditBtn" title="Изменить текст" aria-label="Изменить текст" hidden>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <path d="M4.6 19.4h3.3L18.2 9.1a2.2 2.2 0 0 0-3.1-3.1L4.8 16.3l-.2 3.1Z" stroke-linejoin="round" />
@@ -196,7 +177,6 @@
               <p id="lyricsEmptyText">Текст появится здесь, как только его добавят в LRCLIB.</p>
               <div class="lyrics-empty-actions">
                 <button type="button" class="btn" id="lyricsRetry" hidden>Попробовать снова</button>
-                <button type="button" class="btn" id="lyricsAiBtn">Распознать текст через ИИ</button>
                 <button type="button" class="btn primary" id="lyricsManualBtn">Вставить текст вручную</button>
               </div>
             </div>
@@ -364,15 +344,6 @@
               </svg>
               Внешний вид
             </button>
-            <button class="nav-item" data-section="customize">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                <path d="M4 7h8.6M17.4 7H20M4 12h2.6M11.4 12H20M4 17h8.6M17.4 17H20" />
-                <circle cx="15" cy="7" r="2.1" />
-                <circle cx="9" cy="12" r="2.1" />
-                <circle cx="15" cy="17" r="2.1" />
-              </svg>
-              Кастомизация
-            </button>
             <button class="nav-item" data-section="launcher">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
                 <rect x="3.2" y="4.4" width="17.6" height="12.4" rx="2" />
@@ -388,14 +359,7 @@
               </svg>
               Воспроизведение
             </button>
-            <button class="nav-item" data-section="lyrics">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                <rect x="3.4" y="4.6" width="17.2" height="13.2" rx="2.4" />
-                <path d="M7 9.4h6.4M7 13h4M16.6 8.6l.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7Z" />
-                <path d="M8 21h8" />
-              </svg>
-              Тексты песен
-            </button>
+
             <button class="nav-item" data-section="discord">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
                 <path d="M20.4 6.4A16 16 0 0 0 16.7 5l-.5 1.1a12 12 0 0 0-8.4 0L7.3 5a16 16 0 0 0-3.7 1.4C1.3 9.9.6 13.3 1 16.6A16 16 0 0 0 5.9 19l.9-1.5a10 10 0 0 1-1.7-.9l.4-.3a11.4 11.4 0 0 0 9 0l.4.3a10 10 0 0 1-1.7.9L14 19a16 16 0 0 0 4.9-2.4c.5-3.9-.5-7.3-2.5-10.2Z" />
@@ -437,9 +401,6 @@
                 </div>
                 <button class="switch" role="switch" aria-checked="false" data-setting="reduceMotion"></button>
               </div>
-            </section>
-
-            <section class="set-section" data-section="customize">
               <h3>Пресеты</h3>
               <p class="hint preset-hint">Один клик — готовая комбинация темы, материалов и эффектов.</p>
               <div class="preset-grid" id="presetGrid"></div>
@@ -516,6 +477,31 @@
               </div>
               <p class="hint viz-hint" id="vizStatus" hidden></p>
 
+              <div class="set-row">
+                <div class="label">
+                  <b>Эффекты поверх фона</b>
+                  <span>Снег, дождь, частицы или плёнка поверх интерфейса</span>
+                </div>
+                <div class="segmented effect-grid" data-custom-setting="backgroundEffect">
+                  <button type="button" data-value="none" title="Отключить эффекты">Выключен</button>
+                  <button type="button" data-value="snow" title="Мягко падающие снежинки">Снег</button>
+                  <button type="button" data-value="particles" title="Звёздное небо / частицы">Частицы</button>
+                  <button type="button" data-value="rain" title="Тонкие косые линии дождя">Дождь</button>
+                  <button type="button" data-value="fireflies" title="Мерцающие огоньки в цвете темы">Светлячки</button>
+                  <button type="button" data-value="dust" title="Виниловый шум / ретро-плёнка">Плёнка</button>
+                </div>
+              </div>
+              <div class="set-row slider-row">
+                <div class="label">
+                  <b>Интенсивность эффекта</b>
+                  <span>Регулирует количество частиц от 10 до 80</span>
+                </div>
+                <div class="range-control">
+                  <input id="effectIntensity" type="range" min="10" max="100" step="5" value="50" />
+                  <output id="effectIntensityValue">50% · 41 частица</output>
+                </div>
+              </div>
+
               <h3>Материалы и геометрия</h3>
               <div class="set-row slider-row">
                 <div class="label">
@@ -556,17 +542,6 @@
                   <button type="button" data-value="compact">Компактный</button>
                   <button type="button" data-value="standard">Стандартный</button>
                   <button type="button" data-value="spacious">Просторный</button>
-                </div>
-              </div>
-              <div class="set-row">
-                <div class="label">
-                  <b>Эффекты поверх фона</b>
-                  <span>Зернистость винила или парящие частицы</span>
-                </div>
-                <div class="segmented" data-custom-setting="backgroundEffect">
-                  <button type="button" data-value="none">Нет</button>
-                  <button type="button" data-value="grain">Зернистость</button>
-                  <button type="button" data-value="particles">Частицы</button>
                 </div>
               </div>
 
@@ -784,70 +759,6 @@
                 и создайте API-ключ. Не ограничивайте ключ по HTTP-ссылкам: приложение
                 обращается к API напрямую с этого компьютера. Квота бесплатного тарифа —
                 10 000 единиц в день; одного поиска хватает примерно на 100 запросов.
-              </p>
-            </section>
-
-            <section class="set-section" data-section="lyrics">
-              <h3>Тексты песен</h3>
-              <p class="hint">
-                Если LRCLIB не нашёл текст или прислал чужие строки, приложение может
-                распознать вокал через ИИ. Ключи хранятся только в
-                <code>config.json</code> на этом компьютере и не попадают в репозиторий.
-              </p>
-
-              <div class="field">
-                <label for="cfgGroqKey">Ключ Groq API — бесплатный и быстрый</label>
-                <div class="field-inline">
-                  <input
-                    id="cfgGroqKey"
-                    placeholder="gsk_…"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
-                  <button type="button" class="btn tiny" id="groqHelp">Получить бесплатный ключ</button>
-                </div>
-              </div>
-              <div class="field">
-                <label for="cfgHfKey">Токен Hugging Face (необязательно)</label>
-                <div class="field-inline">
-                  <input
-                    id="cfgHfKey"
-                    placeholder="hf_…"
-                    spellcheck="false"
-                    autocomplete="off"
-                  />
-                  <button type="button" class="btn tiny" id="hfHelp">Получить токен</button>
-                </div>
-              </div>
-
-              <div class="set-row">
-                <div class="label">
-                  <b>Сервис распознавания</b>
-                  <span>«Авто» выбирает Groq, если добавлены оба ключа</span>
-                </div>
-                <div class="segmented" data-setting="lyricsAiProvider">
-                  <button data-value="auto">Авто</button>
-                  <button data-value="groq">Groq</button>
-                  <button data-value="huggingface">HF</button>
-                </div>
-              </div>
-              <div class="set-row">
-                <div class="label">
-                  <b>Распознавать автоматически</b>
-                  <span>Запускать ИИ, когда LRCLIB не нашёл текст</span>
-                </div>
-                <button class="switch" role="switch" aria-checked="false" data-setting="lyricsAutoTranscribe"></button>
-              </div>
-
-              <div class="status-box">
-                <span class="status-dot" id="lyricsAiDot"></span>
-                <span id="lyricsAiStatus">Ключ не добавлен — кнопка ИИ предложит открыть настройки.</span>
-              </div>
-
-              <p class="hint">
-                Groq Whisper принимает файлы до 24 МБ и распознаёт обычные треки за
-                несколько секунд. Hugging Face используется как запасной вариант.
-                Ключи необязательны: без них работают LRCLIB и ручной текст.
               </p>
             </section>
 

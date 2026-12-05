@@ -33,7 +33,6 @@ const els = {
 
   playerViz: $('#playerViz'),
   vizBars: $('#vizBars'),
-  fxParticles: $('#fxParticles'),
 
   cover: $('#cover'),
   coverImg: $('#coverImg'),
@@ -67,8 +66,6 @@ const els = {
   lyricsEmptyText: $('#lyricsEmptyText'),
   lyricsRetry: $('#lyricsRetry'),
   lyricsManualBtn: $('#lyricsManualBtn'),
-  lyricsAiBtn: $('#lyricsAiBtn'),
-  lyricsAiHeader: $('#lyricsAiHeader'),
   lyricsOffset: $('#lyricsOffset'),
   lyricsOffsetMinus: $('#lyricsOffsetMinus'),
   lyricsOffsetPlus: $('#lyricsOffsetPlus'),
@@ -107,7 +104,6 @@ const els = {
   waveCtaSub: $('#waveCtaSub'),
 
   settingsBtn: $('#settingsBtn'),
-  appearanceBtn: $('#appearanceBtn'),
   minBtn: $('#minBtn'),
   maxBtn: $('#maxBtn'),
   closeBtn: $('#closeBtn'),
@@ -115,6 +111,7 @@ const els = {
   appBackdrop: $('#appBackdrop'),
   appBackdropA: $('#appBackdropA'),
   appBackdropB: $('#appBackdropB'),
+  fxCanvas: $('#fxCanvas'),
 
   settingsView: $('#settingsView'),
   settingsNav: $('#settingsNav'),
@@ -134,6 +131,8 @@ const els = {
   vizStatus: $('#vizStatus'),
   adaptiveAccentStatus: $('#adaptiveAccentStatus'),
   resetCustomizer: $('#resetCustomizer'),
+  effectIntensity: $('#effectIntensity'),
+  effectIntensityValue: $('#effectIntensityValue'),
   bgGrid: $('#bgGrid'),
   bgCustom: $('#bgCustom'),
   bgUploadBtn: $('#bgUploadBtn'),
@@ -150,12 +149,6 @@ const els = {
   cfgAsset: $('#cfgAsset'),
   cfgClientId: $('#cfgClientId'),
   cfgYoutubeKey: $('#cfgYoutubeKey'),
-  cfgGroqKey: $('#cfgGroqKey'),
-  cfgHfKey: $('#cfgHfKey'),
-  groqHelp: $('#groqHelp'),
-  hfHelp: $('#hfHelp'),
-  lyricsAiDot: $('#lyricsAiDot'),
-  lyricsAiStatus: $('#lyricsAiStatus'),
 
   discordDot: $('#discordDot'),
   discordStatus: $('#discordStatus'),
@@ -246,15 +239,12 @@ const SETTINGS_DEFAULTS = {
   discordType: 'listening',
   discordShowProgress: true,
   discordShowButtons: true,
-  lyricsAutoTranscribe: false,
-  lyricsAiProvider: 'auto',
 }
 
 const APPEARANCE_KEY = 'sc_appearance_v1'
 const CUSTOM_BG_KEY = 'sc_bg_custom_v1'
 const LYRICS_CACHE_KEY = 'sc_lyrics_cache_v3'
 const LYRICS_MANUAL_KEY = 'sc_lyrics_manual_v1'
-const LYRICS_AI_KEY = 'sc_lyrics_ai_v1'
 const LYRICS_OFFSET_KEY = 'sc_lyrics_offset_v1'
 
 const DEFAULT_APPEARANCE = {
@@ -285,10 +275,14 @@ const CUSTOMIZER_DEFAULTS = {
   radius: 8,
   density: 'standard',
   backgroundEffect: 'none',
+  effectIntensity: 50,
   visualizer: 'off',
   adaptiveAccent: false,
   font: 'modern',
 }
+
+const FX_EFFECTS = ['none', 'snow', 'particles', 'rain', 'fireflies', 'dust']
+const FX_FRAME_MS = 33
 
 const FONT_STACKS = {
   modern: '"Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif',
@@ -341,7 +335,7 @@ const PRESETS = [
   {
     id: 'amoled',
     name: 'AMOLED Neon',
-    hint: '#000 · неон · зерно · пульс',
+    hint: '#000 · неон · плёнка · пульс',
     swatch: 'linear-gradient(135deg, #d946ef, #ff2d95 58%, #08080a)',
     theme: 'amoled',
     accent: '#d946ef',
@@ -352,7 +346,8 @@ const PRESETS = [
       glassBlur: 10,
       radius: 14,
       density: 'standard',
-      backgroundEffect: 'grain',
+      backgroundEffect: 'dust',
+      effectIntensity: 55,
       visualizer: 'pulse',
       adaptiveAccent: false,
       font: 'modern',
@@ -440,19 +435,11 @@ const state = {
     synced: false,
     source: '',
     error: '',
-    aiError: '',
     instrumental: false,
     manual: false,
-    ai: false,
     rawText: '',
     offset: 0,
     active: -1,
-  },
-  lyricsAi: {
-    provider: 'auto',
-    groqConfigured: false,
-    hfConfigured: false,
-    configured: false,
   },
 }
 
@@ -464,9 +451,6 @@ let lyricsLineEls = []
 const lyricsCache = new Map()
 let lyricsLocalCache = null
 let manualLyricsStore = null
-let lyricsAiStore = null
-const lyricsAiBusy = new Set()
-const lyricsAutoAttempted = new Set()
 let appearance = null
 let customBackground = ''
 let appBgCurrent = ''
@@ -884,9 +868,11 @@ function sanitizeCustomizer(raw) {
   const density = ['compact', 'standard', 'spacious'].includes(input.density)
     ? input.density
     : CUSTOMIZER_DEFAULTS.density
-  const backgroundEffect = ['none', 'grain', 'particles'].includes(input.backgroundEffect)
-    ? input.backgroundEffect
+  const rawEffect = input.backgroundEffect === 'grain' ? 'dust' : input.backgroundEffect
+  const backgroundEffect = FX_EFFECTS.includes(rawEffect)
+    ? rawEffect
     : CUSTOMIZER_DEFAULTS.backgroundEffect
+  const intensity = Number(input.effectIntensity)
   const visualizer = ['off', 'bars', 'pulse'].includes(input.visualizer)
     ? input.visualizer
     : CUSTOMIZER_DEFAULTS.visualizer
@@ -913,6 +899,9 @@ function sanitizeCustomizer(raw) {
       : CUSTOMIZER_DEFAULTS.radius,
     density,
     backgroundEffect,
+    effectIntensity: Number.isFinite(intensity)
+      ? clamp(Math.round(intensity), 10, 100)
+      : CUSTOMIZER_DEFAULTS.effectIntensity,
     visualizer,
     adaptiveAccent: Boolean(input.adaptiveAccent),
     font,
@@ -977,6 +966,12 @@ function applyCustomizer() {
   if (els.glassBlurValue) els.glassBlurValue.textContent = customizer.glassBlur + ' px'
   if (els.radiusRange) els.radiusRange.value = String(customizer.radius)
   if (els.radiusValue) els.radiusValue.textContent = customizer.radius + ' px'
+  if (els.effectIntensity) els.effectIntensity.value = String(customizer.effectIntensity)
+  if (els.effectIntensityValue) {
+    const count = fxParticleCount(customizer.effectIntensity)
+    els.effectIntensityValue.textContent =
+      customizer.effectIntensity + '% · ' + count + ' ' + plural(count, 'частица', 'частицы', 'частиц')
+  }
 
   $$('[data-custom-setting]').forEach((control) => {
     const key = control.dataset.customSetting
@@ -996,7 +991,7 @@ function applyCustomizer() {
     })
   }
 
-  buildParticles()
+  syncBackgroundEffect()
   syncVisualizerMode()
   updateVizStatus()
   updateAdaptiveStatus()
@@ -1009,6 +1004,7 @@ function effectiveAccent() {
 
 function applyCurrentAccent() {
   applyAccent(effectiveAccent())
+  updateFxAccent()
 }
 
 function updateAdaptiveStatus() {
@@ -1201,20 +1197,319 @@ function resetCustomizer() {
   showToast('Оформление сброшено к SC Classic')
 }
 
-function buildParticles() {
-  if (!els.fxParticles || els.fxParticles.childElementCount) return
-  const fragment = document.createDocumentFragment()
-  for (let i = 0; i < 26; i++) {
-    const dot = document.createElement('i')
-    dot.style.setProperty('--x', (Math.random() * 100).toFixed(2) + '%')
-    dot.style.setProperty('--size', (1.4 + Math.random() * 3.2).toFixed(1) + 'px')
-    dot.style.setProperty('--dur', (12 + Math.random() * 20).toFixed(1) + 's')
-    dot.style.setProperty('--delay', (-Math.random() * 24).toFixed(1) + 's')
-    dot.style.setProperty('--drift', (Math.random() * 90 - 45).toFixed(0) + 'px')
-    dot.style.setProperty('--opacity', (0.1 + Math.random() * 0.28).toFixed(2))
-    fragment.appendChild(dot)
+/* ------------------------------------------------------- фоновые эффекты */
+
+let fxCtx = null
+let fxRaf = 0
+let fxLastFrame = 0
+let fxParticles = []
+let fxKind = 'none'
+let fxWidth = 0
+let fxHeight = 0
+let fxDpr = 1
+let fxWindowFocused = true
+let fxAccentCss = 'rgb(255, 85, 0)'
+
+function fxParticleCount(intensity) {
+  const value = clamp(Number(intensity) || 50, 10, 100)
+  return Math.round(10 + ((value - 10) / 90) * 70)
+}
+
+function fxClear() {
+  if (!fxCtx) return
+  fxCtx.setTransform(1, 0, 0, 1, 0, 0)
+  fxCtx.clearRect(0, 0, fxWidth * fxDpr, fxHeight * fxDpr)
+  fxCtx.globalAlpha = 1
+}
+
+function resizeFxCanvas() {
+  const canvas = els.fxCanvas
+  if (!canvas) return
+  const width = Math.max(1, window.innerWidth)
+  const height = Math.max(1, window.innerHeight)
+  const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  if (width === fxWidth && height === fxHeight && dpr === fxDpr) return
+
+  fxWidth = width
+  fxHeight = height
+  fxDpr = dpr
+  canvas.width = Math.round(width * dpr)
+  canvas.height = Math.round(height * dpr)
+  canvas.style.width = width + 'px'
+  canvas.style.height = height + 'px'
+  fxClear()
+}
+
+function fxSeedParticle(particle, kind) {
+  particle.x = Math.random()
+  particle.y = Math.random()
+  particle.vx = 0
+  particle.vy = 0
+  particle.size = 1
+  particle.alpha = 0.5
+  particle.phase = Math.random() * Math.PI * 2
+  particle.speed = 1
+  particle.wobble = 0
+  particle.length = 10
+  particle.seed = Math.random() * 1000
+
+  if (kind === 'snow') {
+    particle.vy = 0.018 + Math.random() * 0.045
+    particle.vx = (Math.random() - 0.5) * 0.006
+    particle.size = 1.1 + Math.random() * 1.7
+    particle.alpha = 0.25 + Math.random() * 0.5
+    particle.speed = 0.4 + Math.random() * 0.8
+    particle.wobble = 0.004 + Math.random() * 0.012
+  } else if (kind === 'particles') {
+    particle.vx = (Math.random() - 0.5) * 0.004
+    particle.vy = (Math.random() - 0.5) * 0.004
+    particle.size = 0.7 + Math.random() * 1.4
+    particle.alpha = 0.25 + Math.random() * 0.6
+    particle.speed = 0.3 + Math.random() * 1.1
+  } else if (kind === 'rain') {
+    particle.vy = 0.32 + Math.random() * 0.3
+    particle.vx = -0.035 - Math.random() * 0.03
+    particle.alpha = 0.12 + Math.random() * 0.3
+    particle.length = 10 + Math.random() * 19
+    particle.speed = 0
+  } else if (kind === 'fireflies') {
+    particle.vx = (Math.random() - 0.5) * 0.018
+    particle.vy = (Math.random() - 0.5) * 0.018
+    particle.size = 1.1 + Math.random() * 1.6
+    particle.alpha = 0.35 + Math.random() * 0.5
+    particle.speed = 0.6 + Math.random() * 1.4
+  } else if (kind === 'dust') {
+    particle.vx = (Math.random() - 0.5) * 0.01
+    particle.vy = (Math.random() - 0.5) * 0.01
+    particle.size = 0.7 + Math.random() * 1.5
+    particle.alpha = 0.08 + Math.random() * 0.28
+    particle.speed = 2 + Math.random() * 4
   }
-  els.fxParticles.replaceChildren(fragment)
+}
+
+function buildFxPool(kind, intensity) {
+  const count = kind === 'none' ? 0 : fxParticleCount(intensity)
+  const particles = new Array(count)
+  for (let i = 0; i < count; i++) {
+    const particle = {
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 1,
+      alpha: 0.5,
+      phase: 0,
+      speed: 1,
+      wobble: 0,
+      length: 10,
+      seed: 0,
+    }
+    fxSeedParticle(particle, kind)
+    particles[i] = particle
+  }
+  fxParticles = particles
+  fxKind = kind
+  fxClear()
+}
+
+function updateFxAccent() {
+  const rgb = hexToRgb(effectiveAccent()) || { r: 255, g: 85, b: 0 }
+  fxAccentCss = `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})`
+}
+
+function fxShouldRun() {
+  return Boolean(
+    els.fxCanvas &&
+      fxCtx &&
+      customizer.backgroundEffect !== 'none' &&
+      !state.settings.reduceMotion &&
+      !document.hidden &&
+      fxWindowFocused,
+  )
+}
+
+function fxRender(delta) {
+  if (!fxCtx) return
+  const ctx = fxCtx
+  const width = fxWidth
+  const height = fxHeight
+  const particles = fxParticles
+  const count = particles.length
+
+  ctx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  if (!count) return
+
+  if (fxKind === 'rain') {
+    ctx.strokeStyle = 'rgba(196, 214, 255, 0.55)'
+    ctx.lineWidth = 1
+    ctx.lineCap = 'round'
+    for (let i = 0; i < count; i++) {
+      const p = particles[i]
+      p.x += p.vx * delta
+      p.y += p.vy * delta
+      if (p.y > 1.08) {
+        p.y = -0.08
+        p.x = Math.random() * 1.1
+      }
+      if (p.x < -0.08) p.x = 1.08
+      ctx.globalAlpha = p.alpha
+      const x = p.x * width
+      const y = p.y * height
+      ctx.beginPath()
+      ctx.moveTo(x, y)
+      ctx.lineTo(x + p.length * 0.32, y + p.length)
+      ctx.stroke()
+    }
+    ctx.globalAlpha = 1
+    return
+  }
+
+  if (fxKind === 'dust') {
+    ctx.fillStyle = '#ffffff'
+    for (let i = 0; i < count; i++) {
+      const p = particles[i]
+      p.phase += p.speed * delta
+      const nx = Math.sin(p.phase * 12.9898 + p.seed) * 43758.5453
+      const ny = Math.sin(p.phase * 7.233 + p.seed * 1.7) * 24634.6345
+      const x = (nx - Math.floor(nx)) * width
+      const y = (ny - Math.floor(ny)) * height
+      const flicker = 0.5 + 0.5 * Math.sin(p.phase * 2.7)
+      ctx.globalAlpha = p.alpha * (0.35 + 0.65 * flicker)
+      ctx.fillRect(x, y, p.size, p.size)
+    }
+    ctx.globalAlpha = 1
+    return
+  }
+
+  if (fxKind === 'fireflies') {
+    ctx.fillStyle = fxAccentCss
+    for (let i = 0; i < count; i++) {
+      const p = particles[i]
+      p.x += p.vx * delta
+      p.y += p.vy * delta
+      if (p.x < 0) p.x += 1
+      else if (p.x > 1) p.x -= 1
+      if (p.y < 0) p.y += 1
+      else if (p.y > 1) p.y -= 1
+      p.phase += p.speed * delta
+
+      const glow = 0.5 + 0.5 * Math.sin(p.phase * 1.7)
+      const x = p.x * width
+      const y = p.y * height
+      ctx.globalAlpha = p.alpha * (0.12 + 0.18 * glow)
+      ctx.beginPath()
+      ctx.arc(x, y, p.size * 3.2, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.globalAlpha = p.alpha * (0.35 + 0.65 * glow)
+      ctx.beginPath()
+      ctx.arc(x, y, p.size, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
+    return
+  }
+
+  const snow = fxKind === 'snow'
+  ctx.fillStyle = '#ffffff'
+  for (let i = 0; i < count; i++) {
+    const p = particles[i]
+    p.x += p.vx * delta
+    p.y += p.vy * delta
+    p.phase += p.speed * delta
+
+    if (snow) {
+      if (p.y > 1.03) {
+        p.y = -0.03
+        p.x = Math.random()
+      }
+      if (p.x < -0.05) p.x = 1.05
+      else if (p.x > 1.05) p.x = -0.05
+    } else {
+      if (p.x < 0) p.x += 1
+      else if (p.x > 1) p.x -= 1
+      if (p.y < 0) p.y += 1
+      else if (p.y > 1) p.y -= 1
+    }
+
+    const wobble = snow ? Math.sin(p.phase) * p.wobble : 0
+    const twinkle = snow
+      ? 0.72 + 0.28 * Math.sin(p.phase * 0.9)
+      : 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(p.phase * 1.6))
+    ctx.globalAlpha = clamp(p.alpha * twinkle, 0, 1)
+    ctx.beginPath()
+    ctx.arc((p.x + wobble) * width, p.y * height, p.size, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.globalAlpha = 1
+}
+
+function fxTick(now) {
+  fxRaf = 0
+  if (!fxShouldRun()) return
+
+  if (now - fxLastFrame < FX_FRAME_MS) {
+    fxRaf = requestAnimationFrame(fxTick)
+    return
+  }
+
+  const delta = Math.min(0.1, Math.max(0.001, (now - fxLastFrame) / 1000))
+  fxLastFrame = now
+  fxRender(delta)
+  fxRaf = requestAnimationFrame(fxTick)
+}
+
+function fxStart() {
+  if (fxRaf || !fxShouldRun()) return
+  fxLastFrame = performance.now()
+  fxRaf = requestAnimationFrame(fxTick)
+}
+
+function fxStop() {
+  if (fxRaf) cancelAnimationFrame(fxRaf)
+  fxRaf = 0
+  fxClear()
+}
+
+function syncBackgroundEffect() {
+  const canvas = els.fxCanvas
+  if (!canvas) return
+
+  resizeFxCanvas()
+  if (!fxCtx) {
+    fxCtx = canvas.getContext('2d', { alpha: true, desynchronized: true })
+  }
+  if (!fxCtx) return
+
+  const kind = customizer.backgroundEffect
+  const count = kind === 'none' ? 0 : fxParticleCount(customizer.effectIntensity)
+  if (kind !== fxKind || count !== fxParticles.length) {
+    buildFxPool(kind, customizer.effectIntensity)
+  }
+
+  updateFxAccent()
+  if (fxShouldRun()) fxStart()
+  else fxStop()
+}
+
+function initFxEngine() {
+  if (!els.fxCanvas || els.fxCanvas.dataset.fxReady === '1') return
+  els.fxCanvas.dataset.fxReady = '1'
+  fxWindowFocused = !document.hidden
+
+  window.addEventListener('resize', syncBackgroundEffect)
+  window.addEventListener('focus', () => {
+    fxWindowFocused = true
+    syncBackgroundEffect()
+  })
+  window.addEventListener('blur', () => {
+    fxWindowFocused = false
+    fxStop()
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) fxStop()
+    else syncBackgroundEffect()
+  })
 }
 
 /* ------------------------------------------------------------------- wave */
@@ -5137,57 +5432,6 @@ function writeManualLyrics(id, text, track) {
 }
 
 
-function getAiLyricsStore() {
-  if (!lyricsAiStore) lyricsAiStore = readJsonStorage(LYRICS_AI_KEY, {})
-  return lyricsAiStore
-}
-
-function readAiLyrics(id) {
-  if (!id) return null
-  const entry = getAiLyricsStore()[String(id)]
-  if (!entry || (!entry.syncedLyrics && !entry.plainLyrics)) return null
-  return {
-    found: true,
-    source: entry.source || 'AI',
-    trackName: entry.trackName || '',
-    artistName: entry.artistName || '',
-    duration: Number(entry.duration) || 0,
-    instrumental: false,
-    syncedLyrics: String(entry.syncedLyrics || ''),
-    plainLyrics: String(entry.plainLyrics || ''),
-    ai: true,
-  }
-}
-
-function persistAiLyrics(id, data, track) {
-  if (!id || !data || (!data.syncedLyrics && !data.plainLyrics)) return
-
-  const store = getAiLyricsStore()
-  store[String(id)] = {
-    at: Date.now(),
-    trackName: data.trackName || (track && track.title) || '',
-    artistName: data.artistName || (track && track.user) || '',
-    duration: Number(data.duration) || 0,
-    source: data.source || 'AI',
-    syncedLyrics: String(data.syncedLyrics || ''),
-    plainLyrics: String(data.plainLyrics || ''),
-  }
-
-  let entries = Object.entries(store).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))
-  entries = entries.slice(0, 40)
-  let payload = Object.fromEntries(entries)
-  let raw = JSON.stringify(payload)
-
-  while (raw.length > 1600000 && entries.length > 1) {
-    entries.pop()
-    payload = Object.fromEntries(entries)
-    raw = JSON.stringify(payload)
-  }
-
-  lyricsAiStore = payload
-  writeJsonStorage(LYRICS_AI_KEY, payload)
-}
-
 function readLyricsOffset(id) {
   if (!id) return 0
   const store = readJsonStorage(LYRICS_OFFSET_KEY, {})
@@ -5236,10 +5480,8 @@ function prepareLyricsForTrack(track) {
     synced: false,
     source: '',
     error: '',
-    aiError: '',
     instrumental: false,
     manual: false,
-    ai: false,
     rawText: '',
     offset: track ? readLyricsOffset(track.id) : 0,
     active: -1,
@@ -5409,12 +5651,6 @@ function setLyricsSource() {
     return
   }
 
-  if (lyrics.ai) {
-    els.lyricsSource.textContent = lyrics.source || 'AI'
-    els.lyricsSource.hidden = false
-    return
-  }
-
   if (lyrics.synced) {
     els.lyricsSource.hidden = true
     return
@@ -5444,20 +5680,13 @@ function updateLyricsOffsetUi() {
 function setLyricsEmptyState() {
   const lyrics = state.lyrics
   const isError = lyrics.status === 'error'
-  const aiError = String(lyrics.aiError || '').trim()
 
-  els.lyricsEmptyTitle.textContent = isError
-    ? 'Не удалось загрузить текст'
-    : aiError
-      ? 'ИИ не смог распознать текст'
-      : 'Текст не найден'
+  els.lyricsEmptyTitle.textContent = isError ? 'Не удалось загрузить текст' : 'Текст не найден'
   els.lyricsEmptyText.textContent = isError
     ? lyrics.error || 'Проверь подключение к интернету и попробуй ещё раз.'
-    : aiError
-      ? `${aiError}. Можно попробовать ещё раз или вставить текст вручную.`
-      : lyrics.instrumental
-        ? 'Похоже, это инструментальный трек — вокала и текста здесь нет. Можно вставить свой текст вручную.'
-        : 'В LRCLIB нет подходящего текста для этого трека. Можно распознать его через ИИ или вставить вручную.'
+    : lyrics.instrumental
+      ? 'Похоже, это инструментальный трек — вокала и текста здесь нет. Можно вставить свой текст вручную.'
+      : 'В LRCLIB нет подходящего текста для этого трека. Можно вставить его вручную.'
   els.lyricsRetry.hidden = false
   if (els.lyricsManualBtn) els.lyricsManualBtn.hidden = false
 }
@@ -5516,25 +5745,15 @@ function renderLyricsState() {
 
   const lyrics = state.lyrics
   const ready = lyrics.status === 'ready' && lyrics.lines.length > 0
-  const transcribing = lyrics.status === 'transcribing'
-  const loading = transcribing || lyrics.status === 'loading' || lyrics.status === 'idle'
+  const loading = lyrics.status === 'loading' || lyrics.status === 'idle'
   const empty = lyrics.status === 'empty' || lyrics.status === 'error'
 
   updateLyricsHeader(state.track)
   els.lyricsLoading.hidden = !loading
-  if (els.lyricsLoadingText) {
-    els.lyricsLoadingText.textContent = transcribing
-      ? 'Распознаю текст через ИИ… Это может занять до минуты.'
-      : 'Ищу текст…'
-  }
+  if (els.lyricsLoadingText) els.lyricsLoadingText.textContent = 'Ищу текст…'
   els.lyricsEmpty.hidden = !empty
   els.lyricsScroll.hidden = !ready
   if (els.lyricsEditBtn) els.lyricsEditBtn.hidden = !ready
-  if (els.lyricsAiBtn) els.lyricsAiBtn.disabled = transcribing
-  if (els.lyricsAiHeader) {
-    els.lyricsAiHeader.disabled = transcribing
-    els.lyricsAiHeader.classList.toggle('busy', transcribing)
-  }
   updateLyricsOffsetUi()
 
   if (ready) {
@@ -5560,15 +5779,9 @@ function applyLyricsData(track, data, options = {}) {
 
   const parsed = parseLyricsData(data, state.lyrics.offset || 0)
   state.lyrics.manual = Boolean(options.manual)
-  state.lyrics.ai = Boolean(
-    options.ai ||
-      (data && data.ai) ||
-      /^AI\b/i.test(String((data && data.source) || '')),
-  )
   state.lyrics.rawText = String(
     (data && (data.syncedLyrics || data.plainLyrics)) || '',
   ).trim()
-  state.lyrics.aiError = ''
 
   if (parsed.lines.length) {
     state.lyrics.status = 'ready'
@@ -5585,93 +5798,6 @@ function applyLyricsData(track, data, options = {}) {
 
   if (state.lyricsOpen) renderLyricsState()
   return true
-}
-
-async function transcribeLyrics(track = state.track, options = {}) {
-  if (!track) return false
-  if (isYouTubeTrack(track)) {
-    if (!options.auto) {
-      showToast('ИИ-распознавание доступно только для треков SoundCloud')
-    }
-    return false
-  }
-  const id = String(track.id)
-  if (lyricsAiBusy.has(id)) return false
-
-  if (!state.lyricsAi.configured) {
-    if (!options.auto) {
-      showToast('Добавь бесплатный ключ Groq или Hugging Face в настройках текстов')
-      openSettings('lyrics')
-    }
-    return false
-  }
-
-  lyricsAiBusy.add(id)
-  const token = options.token || ++lyricsToken
-  state.lyrics = {
-    trackId: id,
-    status: 'transcribing',
-    lines: [],
-    synced: false,
-    source: '',
-    error: '',
-    aiError: '',
-    instrumental: false,
-    manual: false,
-    ai: true,
-    rawText: '',
-    offset: readLyricsOffset(id),
-    active: -1,
-  }
-  lyricsLineEls = []
-  els.lyricsScroll.scrollTop = 0
-  if (state.lyricsOpen) renderLyricsState()
-
-  try {
-    const result = await api.lyricsTranscribe({
-      trackId: track.id,
-      title: track.title,
-      artist: track.user,
-      durationMs: track.duration || state.duration || 0,
-    })
-    if (!result || !result.ok) {
-      throw new Error((result && result.error) || 'Не удалось распознать текст')
-    }
-
-    const data = {
-      found: true,
-      source: result.source || 'AI',
-      trackName: track.title,
-      artistName: track.user,
-      duration: Number(result.duration) || 0,
-      instrumental: false,
-      syncedLyrics: String(result.syncedLyrics || ''),
-      plainLyrics: String(result.plainLyrics || ''),
-      ai: true,
-    }
-    // Сохраняем результат даже если пользователь уже закрыл окно текста
-    // или переключил трек: повторное распознавание не потратит лимит API.
-    persistAiLyrics(id, data, track)
-    rememberLyrics(id, data, track)
-
-    const applied = applyLyricsData(track, data, { ai: true, token })
-    if (applied) showToast('Текст распознан и сохранён')
-    return true
-  } catch (err) {
-    if (token !== lyricsToken) return false
-    const message = errorText(err, 'Не удалось распознать текст')
-    state.lyrics.status = 'empty'
-    state.lyrics.error = ''
-    state.lyrics.aiError = message
-    state.lyrics.lines = []
-    state.lyrics.synced = false
-    state.lyrics.ai = true
-    if (state.lyricsOpen) renderLyricsState()
-    if (!options.auto) showToast(message)
-    return false
-  } finally {
-    lyricsAiBusy.delete(id)
-  }
 }
 
 async function loadLyrics(track, options = {}) {
@@ -5696,10 +5822,8 @@ async function loadLyrics(track, options = {}) {
     synced: false,
     source: '',
     error: '',
-    aiError: '',
     instrumental: false,
     manual: false,
-    ai: false,
     rawText: '',
     offset: readLyricsOffset(id),
     active: -1,
@@ -5712,7 +5836,6 @@ async function loadLyrics(track, options = {}) {
     const manual = readManualLyrics(id)
     let data = null
     let isManual = false
-    let isAi = false
 
     if (manual) {
       isManual = true
@@ -5724,16 +5847,9 @@ async function loadLyrics(track, options = {}) {
         manual: true,
       }
     } else {
-      // Распознанный ИИ текст лежит отдельно и открывается мгновенно.
-      if (!options.force) {
-        data = readAiLyrics(id)
-        isAi = Boolean(data)
-      }
-      if (!data) {
-        const durationMs = track.duration || state.duration || 0
-        data = lyricsCache.get(id) || readCachedLyrics(id, durationMs)
-        if (data && !lyricsDurationMatches(data, durationMs)) data = null
-      }
+      const durationMs = track.duration || state.duration || 0
+      data = lyricsCache.get(id) || readCachedLyrics(id, durationMs)
+      if (data && !lyricsDurationMatches(data, durationMs)) data = null
       if (!data) {
         data = await api.lyricsGet({
           title: track.title,
@@ -5747,22 +5863,7 @@ async function loadLyrics(track, options = {}) {
     if (token !== lyricsToken) return
     if (!state.track || String(state.track.id) !== id) return
 
-    applyLyricsData(track, data, { manual: isManual, ai: isAi, token })
-
-    // Если LRCLIB ничего не нашёл, а авто-распознавание включено — пробуем
-    // Whisper. Повторно в рамках сессии не запускаем, чтобы не тратить лимит.
-    if (
-      state.lyrics.status === 'empty' &&
-      !isManual &&
-      !isAi &&
-      !isYouTubeTrack(track) &&
-      state.settings.lyricsAutoTranscribe &&
-      state.lyricsAi.configured &&
-      !lyricsAutoAttempted.has(id)
-    ) {
-      lyricsAutoAttempted.add(id)
-      await transcribeLyrics(track, { auto: true, token })
-    }
+    applyLyricsData(track, data, { manual: isManual, token })
   } catch (err) {
     if (token !== lyricsToken) return
     state.lyrics.status = 'error'
@@ -5978,12 +6079,6 @@ function wireLyrics() {
   els.lyricsManualBtn.addEventListener('click', openLyricsEditor)
   els.lyricsEditBtn.addEventListener('click', openLyricsEditor)
 
-  if (els.lyricsAiBtn) {
-    els.lyricsAiBtn.addEventListener('click', () => transcribeLyrics(state.track))
-  }
-  if (els.lyricsAiHeader) {
-    els.lyricsAiHeader.addEventListener('click', () => transcribeLyrics(state.track))
-  }
   if (els.lyricsOffsetMinus) {
     els.lyricsOffsetMinus.addEventListener('click', () => adjustLyricsOffset(-500))
   }
@@ -5993,16 +6088,6 @@ function wireLyrics() {
   if (els.lyricsOffsetReset) {
     els.lyricsOffsetReset.addEventListener('click', resetLyricsOffset)
   }
-  if (api.onLyricsAiProgress) {
-    api.onLyricsAiProgress((payload) => {
-      if (!payload || String(payload.trackId) !== state.lyrics.trackId) return
-      if (state.lyrics.status !== 'transcribing') return
-      if (els.lyricsLoadingText && payload.message) {
-        els.lyricsLoadingText.textContent = payload.message
-      }
-    })
-  }
-
   els.lyricsEditorForm.addEventListener('submit', (event) => {
     event.preventDefault()
     saveLyricsEditor()
@@ -6262,9 +6347,6 @@ function applyCustomUrl() {
 }
 
 function wireAppearance() {
-  if (els.appearanceBtn) {
-    els.appearanceBtn.addEventListener('click', () => openSettings('customize'))
-  }
   if (els.bgUploadBtn && els.bgFile) {
     els.bgUploadBtn.addEventListener('click', () => els.bgFile.click())
     els.bgFile.addEventListener('change', () => {
@@ -6351,18 +6433,6 @@ function applySettingsToUi() {
   applyAppearance()
 }
 
-function updateLyricsAiStatus() {
-  if (!els.lyricsAiStatus) return
-  const ai = state.lyricsAi
-  const names = []
-  if (ai.groqConfigured) names.push('Groq')
-  if (ai.hfConfigured) names.push('Hugging Face')
-  els.lyricsAiStatus.textContent = names.length
-    ? `Ключ сохранён: ${names.join(' + ')}. ИИ-распознавание готово.`
-    : 'Ключ не добавлен — кнопка ИИ предложит открыть настройки.'
-  if (els.lyricsAiDot) els.lyricsAiDot.classList.toggle('on', names.length > 0)
-}
-
 function applyPayload(payload) {
   if (!payload) return
 
@@ -6402,21 +6472,6 @@ function applyPayload(payload) {
       : payload.youtube.configured
         ? 'Ключ сохранён — используется официальный YouTube Data API v3'
         : 'Работает встроенный поиск без ключа (можно указать свой API-ключ для повышенной стабильности)'
-  }
-  if (payload.lyrics) {
-    state.lyricsAi = {
-      provider: payload.lyrics.provider || 'auto',
-      groqConfigured: Boolean(payload.lyrics.groqConfigured),
-      hfConfigured: Boolean(payload.lyrics.hfConfigured),
-      configured: Boolean(payload.lyrics.groqConfigured || payload.lyrics.hfConfigured),
-    }
-    if (els.cfgGroqKey && document.activeElement !== els.cfgGroqKey) {
-      els.cfgGroqKey.value = payload.lyrics.groqKey || ''
-    }
-    if (els.cfgHfKey && document.activeElement !== els.cfgHfKey) {
-      els.cfgHfKey.value = payload.lyrics.hfKey || ''
-    }
-    updateLyricsAiStatus()
   }
   if (payload.versions) {
     els.verApp.textContent = payload.versions.app || '—'
@@ -6463,10 +6518,6 @@ async function saveTextFields() {
       discord: { appId: els.cfgAppId.value.trim(), asset: els.cfgAsset.value.trim() },
       soundcloud: { clientId: els.cfgClientId.value.trim() },
       youtube: { apiKey: els.cfgYoutubeKey.value.trim() },
-      lyrics: {
-        groqKey: els.cfgGroqKey ? els.cfgGroqKey.value.trim() : '',
-        hfKey: els.cfgHfKey ? els.cfgHfKey.value.trim() : '',
-      },
     })
     applyPayload(payload)
     refreshDiscordStatus()
@@ -6620,6 +6671,7 @@ function wireCustomizer() {
   bindRange(els.panelOpacity, 'panelOpacity')
   bindRange(els.glassBlur, 'glassBlur')
   bindRange(els.radiusRange, 'radius')
+  bindRange(els.effectIntensity, 'effectIntensity')
 
   $$('[data-custom-setting]').forEach((control) => {
     const key = control.dataset.customSetting
@@ -6708,8 +6760,6 @@ function wireSettings() {
     els.cfgAsset,
     els.cfgClientId,
     els.cfgYoutubeKey,
-    els.cfgGroqKey,
-    els.cfgHfKey,
   ]
     .filter(Boolean)
     .forEach((input) => {
@@ -6809,16 +6859,6 @@ function wireSettings() {
     }
   })
 
-  if (els.groqHelp) {
-    els.groqHelp.addEventListener('click', () => {
-      api.openExternal('https://console.groq.com/keys').catch(() => {})
-    })
-  }
-  if (els.hfHelp) {
-    els.hfHelp.addEventListener('click', () => {
-      api.openExternal('https://huggingface.co/settings/tokens').catch(() => {})
-    })
-  }
   els.ytHelp.addEventListener('click', () => {
     api
       .openExternal('https://console.cloud.google.com/apis/library/youtube.googleapis.com')
@@ -7141,6 +7181,9 @@ async function loadAccount() {
 }
 
 function init() {
+  try {
+    localStorage.removeItem('sc_lyrics_ai_v1')
+  } catch {}
   buildChips()
   buildPresets()
   buildThemes()
@@ -7154,6 +7197,7 @@ function init() {
   wireSettings()
   wireUpdates()
   wireAppearance()
+  initFxEngine()
   applyCustomizer()
   applyAppearance()
   renderRecent()

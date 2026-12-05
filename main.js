@@ -139,8 +139,6 @@ const SETTINGS_DEFAULTS = {
   discordType: 'listening',
   discordShowProgress: true,
   discordShowButtons: true,
-  lyricsAutoTranscribe: false,
-  lyricsAiProvider: 'auto',
 }
 
 const DEFAULTS = {
@@ -148,8 +146,6 @@ const DEFAULTS = {
   largeImageKey: process.env.SC_DISCORD_LARGE_IMAGE_KEY || '',
   clientId: process.env.SC_CLIENT_ID || '',
   youtubeApiKey: process.env.SC_YOUTUBE_API_KEY || '',
-  groqApiKey: process.env.SC_GROQ_API_KEY || '',
-  hfApiKey: process.env.SC_HF_API_KEY || '',
   account: null,
   settings: {},
   window: null,
@@ -196,10 +192,14 @@ function loadConfig() {
     return fresh
   }
 
+  const savedSettings = { ...SETTINGS_DEFAULTS, ...(parsed.settings || {}) }
+  const settings = {}
+  for (const key of Object.keys(SETTINGS_DEFAULTS)) settings[key] = savedSettings[key]
+
   return {
     ...DEFAULTS,
     ...parsed,
-    settings: { ...SETTINGS_DEFAULTS, ...(parsed.settings || {}) },
+    settings,
   }
 }
 
@@ -235,7 +235,6 @@ function sanitizeSettings(patch = {}) {
     'discordEnabled',
     'discordShowProgress',
     'discordShowButtons',
-    'lyricsAutoTranscribe',
   ]
   for (const key of booleans) {
     if (typeof patch[key] === 'boolean') next[key] = patch[key]
@@ -248,13 +247,6 @@ function sanitizeSettings(patch = {}) {
   if (patch.quality === 'high' || patch.quality === 'low') next.quality = patch.quality
   if (patch.discordType === 'listening' || patch.discordType === 'playing') {
     next.discordType = patch.discordType
-  }
-  if (
-    patch.lyricsAiProvider === 'auto' ||
-    patch.lyricsAiProvider === 'groq' ||
-    patch.lyricsAiProvider === 'huggingface'
-  ) {
-    next.lyricsAiProvider = patch.lyricsAiProvider
   }
 
   if (typeof patch.accent === 'string') {
@@ -1597,389 +1589,7 @@ async function findLyrics(title, artist, duration) {
   return { found: false, instrumental }
 }
 
-/* ------------------------------------------------------- AI-транскрипция */
 
-const GROQ_TRANSCRIBE_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
-const GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo'
-const HF_WHISPER_MODEL = 'openai/whisper-large-v3-turbo'
-const HF_TRANSCRIBE_URLS = [
-  `https://router.huggingface.co/hf-inference/models/${HF_WHISPER_MODEL}?return_timestamps=true`,
-  `https://api-inference.huggingface.co/models/${HF_WHISPER_MODEL}?return_timestamps=true`,
-]
-const AI_AUDIO_LIMIT = 24 * 1024 * 1024
-
-function aiProgress(trackId, stage, message) {
-  if (!win || win.isDestroyed()) return
-  win.webContents.send('lyrics:ai-progress', { trackId, stage, message })
-}
-
-async function fetchAiText(url, timeout = 30000) {
-  const res = await fetch(url, {
-    headers: { Accept: '*/*', 'User-Agent': UA },
-    signal: AbortSignal.timeout(timeout),
-  })
-  if (!res.ok) {
-    const err = new Error(`HTTP ${res.status}`)
-    err.status = res.status
-    throw err
-  }
-  return res.text()
-}
-
-async function fetchAiBuffer(url, timeout = 45000) {
-  const res = await fetch(url, {
-    headers: { Accept: '*/*', 'User-Agent': UA },
-    signal: AbortSignal.timeout(timeout),
-  })
-  if (!res.ok) {
-    const err = new Error(`HTTP ${res.status}`)
-    err.status = res.status
-    throw err
-  }
-  const length = Number(res.headers.get('content-length')) || 0
-  if (length > AI_AUDIO_LIMIT) {
-    throw new Error('Аудио трека больше 24 МБ — бесплатный тариф не примет файл')
-  }
-  const buffer = Buffer.from(await res.arrayBuffer())
-  if (buffer.length > AI_AUDIO_LIMIT) {
-    throw new Error('Аудио трека больше 24 МБ — бесплатный тариф не примет файл')
-  }
-  return {
-    buffer,
-    type: String(res.headers.get('content-type') || ''),
-  }
-}
-
-async function downloadAiHls(playlistUrl, trackId, depth = 0) {
-  if (depth > 2) throw new Error('Не удалось разобрать HLS-плейлист')
-  const playlist = await fetchAiText(playlistUrl)
-  const lines = playlist.split(/\r?\n/)
-
-  // Master-плейлист: выбираем первый вариант качества.
-  if (playlist.includes('#EXT-X-STREAM-INF')) {
-    const variant = lines.find((line) => line.trim() && !line.trim().startsWith('#'))
-    if (!variant) throw new Error('В HLS-плейлисте нет дорожек')
-    return downloadAiHls(
-      new URL(variant.trim(), playlistUrl).toString(),
-      trackId,
-      depth + 1,
-    )
-  }
-
-  // Зашифрованные сегменты нельзя отправить в Whisper как есть.
-  for (const line of lines) {
-    const row = line.trim()
-    if (row.startsWith('#EXT-X-KEY:') && !/METHOD=NONE/i.test(row)) {
-      throw new Error('HLS-поток зашифрован')
-    }
-  }
-
-  let initUrl = ''
-  const segmentUrls = []
-  for (const line of lines) {
-    const row = line.trim()
-    if (!row) continue
-    if (row.startsWith('#EXT-X-MAP:')) {
-      const match = row.match(/URI="([^"]+)"/)
-      if (match) initUrl = new URL(match[1], playlistUrl).toString()
-    } else if (!row.startsWith('#')) {
-      segmentUrls.push(new URL(row, playlistUrl).toString())
-    }
-  }
-  if (!segmentUrls.length) throw new Error('В HLS-плейлисте нет сегментов')
-
-  const parts = []
-  let total = 0
-  const push = (buffer) => {
-    total += buffer.length
-    if (total > AI_AUDIO_LIMIT) {
-      throw new Error('Аудио трека больше 24 МБ — бесплатный тариф не примет файл')
-    }
-    parts.push(buffer)
-  }
-
-  if (initUrl) {
-    aiProgress(trackId, 'download', 'Скачиваю начало аудиопотока…')
-    push((await fetchAiBuffer(initUrl)).buffer)
-  }
-
-  const buffers = new Array(segmentUrls.length)
-  let next = 0
-  const workers = Array.from(
-    { length: Math.min(4, segmentUrls.length) },
-    async () => {
-      while (next < segmentUrls.length) {
-        const index = next++
-        buffers[index] = (await fetchAiBuffer(segmentUrls[index])).buffer
-      }
-    },
-  )
-  await Promise.all(workers)
-  for (const buffer of buffers) push(buffer)
-
-  const firstUrl = segmentUrls[0].split('?')[0]
-  const mp3 = /\.mp3$/i.test(firstUrl)
-  return {
-    buffer: Buffer.concat(parts),
-    ext: mp3 ? 'mp3' : 'm4a',
-    mime: mp3 ? 'audio/mpeg' : 'audio/mp4',
-  }
-}
-
-async function prepareAiAudio(trackId) {
-  let hlsError = null
-
-  // HLS содержит полный трек. Progressive-транскодинг у SoundCloud иногда
-  // оказывается 30-секундным превью, поэтому он только запасной вариант.
-  try {
-    const hlsStream = await getStream(trackId, 'high', { protocol: 'hls' })
-    if (hlsStream && hlsStream.url) {
-      aiProgress(trackId, 'download', 'Скачиваю аудио трека для распознавания…')
-      try {
-        return await downloadAiHls(hlsStream.url, trackId)
-      } catch (err) {
-        // Битой/зашифрованной HLS-дорожке даём второй шанс через MP3.
-        hlsError = err
-      }
-    }
-  } catch (err) {
-    hlsError = err
-  }
-
-  let stream = null
-  try {
-    stream = await getStream(trackId, 'high', { protocol: 'progressive' })
-  } catch (err) {
-    throw hlsError || err
-  }
-  if (!stream || !stream.url) {
-    throw hlsError || new Error('Не удалось получить аудио трека')
-  }
-  if (/\/preview\//i.test(stream.url)) {
-    throw new Error('Доступен только 30-секундный фрагмент — ИИ не распознает весь текст')
-  }
-
-  aiProgress(trackId, 'download', 'Скачиваю аудио трека для распознавания…')
-  const audio = await fetchAiBuffer(stream.url)
-  const mp3 = /mpeg|mp3/i.test(stream.mime || '') || /\.mp3(?:$|\?)/i.test(stream.url)
-  return {
-    buffer: audio.buffer,
-    ext: mp3 ? 'mp3' : 'm4a',
-    mime: mp3 ? 'audio/mpeg' : 'audio/mp4',
-  }
-}
-
-function formatLrcTimestamp(seconds) {
-  const total = Math.max(0, Math.round((Number(seconds) || 0) * 100))
-  const minutes = Math.floor(total / 6000)
-  const secs = Math.floor((total % 6000) / 100)
-  const frac = total % 100
-  return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(frac).padStart(2, '0')}`
-}
-
-function aiSegmentsToLyrics(segments, durationSeconds) {
-  const rows = []
-  for (const segment of Array.isArray(segments) ? segments : []) {
-    const text = normalizeLyricsText(segment && segment.text)
-    if (!text) continue
-    let start = Number(segment.start)
-    let end = Number(segment.end)
-    if (!Number.isFinite(start)) start = 0
-    if (!Number.isFinite(end) || end < start) end = start
-    rows.push({ start: Math.max(0, start), end: Math.max(start, end), text })
-  }
-
-  if (!rows.length) return null
-
-  rows.sort((a, b) => a.start - b.start)
-  // Если сервис вернул только сплошной текст без таймкодов, караоке-режим
-  // включить нельзя — показываем обычный текст без кнопок сдвига.
-  const onlyWholeTrack = rows.length === 1 && rows[0].start === 0
-  const syncedLyrics = onlyWholeTrack
-    ? ''
-    : rows.map((row) => `[${formatLrcTimestamp(row.start)}] ${row.text}`).join('\n')
-  const plainLyrics = rows.map((row) => row.text).join('\n')
-
-  return {
-    syncedLyrics,
-    plainLyrics,
-    segments: rows,
-    duration: Number(durationSeconds) || 0,
-  }
-}
-
-async function readAiResponse(res) {
-  const text = await res.text()
-  let data = null
-  try {
-    data = text ? JSON.parse(text) : null
-  } catch {
-    data = null
-  }
-  if (!res.ok) {
-    const raw =
-      (data && data.error && (data.error.message || data.error)) ||
-      (data && data.message) ||
-      text.slice(0, 300) ||
-      `HTTP ${res.status}`
-    const err = new Error(String(raw))
-    err.status = res.status
-    throw err
-  }
-  return data
-}
-
-async function transcribeWithGroq(audio, apiKey) {
-  const form = new FormData()
-  form.append('file', new Blob([audio.buffer], { type: audio.mime }), `audio.${audio.ext}`)
-  form.append('model', GROQ_WHISPER_MODEL)
-  form.append('response_format', 'verbose_json')
-  form.append('timestamp_granularities[]', 'segment')
-
-  const res = await fetch(GROQ_TRANSCRIBE_URL, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: form,
-    signal: AbortSignal.timeout(180000),
-  })
-  const data = await readAiResponse(res)
-  const segments = Array.isArray(data && data.segments) ? data.segments : []
-  return {
-    provider: 'groq',
-    model: GROQ_WHISPER_MODEL,
-    text: String((data && data.text) || ''),
-    segments,
-  }
-}
-
-async function transcribeWithHuggingFace(audio, apiKey) {
-  let lastError = null
-  for (const url of HF_TRANSCRIBE_URLS) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': audio.mime,
-          Accept: 'application/json',
-        },
-        body: audio.buffer,
-        signal: AbortSignal.timeout(180000),
-      })
-      const data = await readAiResponse(res)
-      const rawSegments = Array.isArray(data && data.chunks)
-        ? data.chunks
-        : Array.isArray(data && data.segments)
-          ? data.segments
-          : []
-      const segments = rawSegments
-        .map((chunk) => {
-          if (Array.isArray(chunk.timestamp)) {
-            return {
-              start: Number(chunk.timestamp[0]) || 0,
-              end: Number(chunk.timestamp[1]) || 0,
-              text: chunk.text,
-            }
-          }
-          return {
-            start: Number(chunk.start) || 0,
-            end: Number(chunk.end) || 0,
-            text: chunk.text,
-          }
-        })
-        .filter((chunk) => chunk.text)
-      return {
-        provider: 'huggingface',
-        model: HF_WHISPER_MODEL,
-        text: String((data && data.text) || ''),
-        segments,
-      }
-    } catch (err) {
-      lastError = err
-      if (err && err.status === 404) continue
-      throw err
-    }
-  }
-  throw lastError || new Error('Hugging Face не ответил')
-}
-
-function resolveAiProvider(preference) {
-  const groqKey = String(config.groqApiKey || '').trim()
-  const hfKey = String(config.hfApiKey || '').trim()
-  const wanted = preference || getSettings().lyricsAiProvider || 'auto'
-
-  if (wanted === 'groq') {
-    if (!groqKey) throw new Error('Добавь ключ Groq API в настройках текстов')
-    return { provider: 'groq', key: groqKey }
-  }
-  if (wanted === 'huggingface') {
-    if (!hfKey) throw new Error('Добавь токен Hugging Face в настройках текстов')
-    return { provider: 'huggingface', key: hfKey }
-  }
-  if (groqKey) return { provider: 'groq', key: groqKey }
-  if (hfKey) return { provider: 'huggingface', key: hfKey }
-  throw new Error('Добавь бесплатный ключ Groq или Hugging Face в настройках текстов')
-}
-
-function aiErrorMessage(err) {
-  const status = Number(err && err.status) || 0
-  const message = String((err && err.message) || '').trim()
-  if (status === 401 || status === 403) return 'Ключ API не принят — проверь его в настройках'
-  if (status === 429) return 'Лимит бесплатного тарифа исчерпан — попробуй позже'
-  if (status === 413) return 'Аудио слишком большое для бесплатного тарифа'
-  if (status === 503) return 'Сервис распознавания временно недоступен'
-  if (/model.*(?:loading|not found)/i.test(message)) return 'Модель ещё загружается на сервере — повтори через минуту'
-  return message || 'Не удалось распознать текст'
-}
-
-async function transcribeTrackAudio(trackId, options = {}) {
-  const id = Number(trackId)
-  if (!id) throw new Error('Не выбран трек')
-
-  const { provider, key } = resolveAiProvider(options.provider)
-  aiProgress(id, 'download', 'Готовлю аудио трека…')
-  const audio = await prepareAiAudio(id)
-
-  aiProgress(
-    id,
-    'transcribe',
-    provider === 'groq'
-      ? 'Отправляю аудио в Groq Whisper…'
-      : 'Отправляю аудио в Hugging Face…',
-  )
-  const result =
-    provider === 'groq'
-      ? await transcribeWithGroq(audio, key)
-      : await transcribeWithHuggingFace(audio, key)
-
-  const durationSeconds =
-    Number(options.durationMs) > 0
-      ? Math.round(Number(options.durationMs) / 1000)
-      : Math.round((Number(options.duration) || 0) / 1000)
-
-  let segments = result.segments
-  if (!segments.length && result.text) {
-    segments = [{ start: 0, end: durationSeconds, text: result.text }]
-  }
-
-  const lyrics = aiSegmentsToLyrics(segments, durationSeconds)
-  if (!lyrics) throw new Error('Сервис не вернул распознанный текст')
-
-  const label = provider === 'groq' ? 'Groq' : 'Hugging Face'
-  aiProgress(id, 'done', 'Текст распознан')
-  return {
-    ok: true,
-    provider,
-    model: result.model,
-    source: `AI · ${label}`,
-    syncedLyrics: lyrics.syncedLyrics,
-    plainLyrics: lyrics.plainLyrics,
-    segments: lyrics.segments,
-    duration: lyrics.duration,
-  }
-}
-
-const aiJobs = new Map()
 
 
 
@@ -4317,28 +3927,6 @@ ipcMain.handle('lyrics:get', async (_event, options = {}) => {
   return findLyrics(title, artist, durationMs > 0 ? Math.round(durationMs / 1000) : 0)
 })
 
-ipcMain.handle('lyrics:transcribe', async (_event, options = {}) => {
-  const trackId = Number(options.trackId)
-  if (!trackId) return { ok: false, error: 'Не выбран трек' }
-  if (aiJobs.has(trackId)) return aiJobs.get(trackId)
-
-  const job = (async () => {
-    try {
-      return await transcribeTrackAudio(trackId, options)
-    } catch (err) {
-      const message = aiErrorMessage(err)
-      return {
-        ok: false,
-        error: message,
-        needsKey: /Добавь (?:бесплатный )?ключ|Добавь токен/i.test(message),
-      }
-    }
-  })().finally(() => aiJobs.delete(trackId))
-
-  aiJobs.set(trackId, job)
-  return job
-})
-
 ipcMain.handle('sc:client-id', async () => {
   if (config.clientId) clientIdCache = config.clientId
   const id = await getClientId()
@@ -4399,13 +3987,6 @@ function settingsPayload() {
       configured: Boolean(String(config.youtubeApiKey || '').trim()),
       available: true,
     },
-    lyrics: {
-      provider: getSettings().lyricsAiProvider,
-      groqKey: config.groqApiKey || '',
-      hfKey: config.hfApiKey || '',
-      groqConfigured: Boolean(String(config.groqApiKey || '').trim()),
-      hfConfigured: Boolean(String(config.hfApiKey || '').trim()),
-    },
     versions: {
       app: app.getVersion(),
       electron: process.versions.electron || '',
@@ -4423,7 +4004,6 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
   const discord = payload && payload.discord
   const soundcloud = payload && payload.soundcloud
   const youtube = payload && payload.youtube
-  const lyrics = payload && payload.lyrics
   const beforeSettings = getSettings()
   let appIdChanged = false
 
@@ -4447,17 +4027,6 @@ ipcMain.handle('settings:set', (_event, payload = {}) => {
   if (youtube && typeof youtube.apiKey === 'string') {
     const value = youtube.apiKey.trim()
     if (value !== config.youtubeApiKey) saveConfig({ youtubeApiKey: value })
-  }
-
-  if (lyrics) {
-    if (typeof lyrics.groqKey === 'string') {
-      const value = lyrics.groqKey.trim()
-      if (value !== config.groqApiKey) saveConfig({ groqApiKey: value })
-    }
-    if (typeof lyrics.hfKey === 'string') {
-      const value = lyrics.hfKey.trim()
-      if (value !== config.hfApiKey) saveConfig({ hfApiKey: value })
-    }
   }
 
   if (patch && Object.keys(patch).length) {
@@ -4587,7 +4156,7 @@ async function runSelfTest() {
     applySettings(before)
 
     const rendered = await win.webContents.executeJavaScript(
-      '({ rows: document.querySelectorAll(".row").length, bars: document.querySelectorAll(".wave-bars i").length, bridge: typeof window.scApi, hls: typeof window.Hls, title: document.title, theme: document.documentElement.dataset.theme, settingsSections: document.querySelectorAll(".settings-nav button").length, toggles: document.querySelectorAll(".switch").length, logo: (() => { const img = document.querySelector(".brand-logo"); return img ? [img.complete, img.naturalWidth, img.naturalHeight] : null })(), waveTab: Boolean(document.querySelector("#navWave")), likeBtn: Boolean(document.querySelector("#likeBtn")), customize: Boolean(document.querySelector("[data-section=customize]")), accentSwatches: document.querySelectorAll(".accent-swatch").length, appearanceBtn: Boolean(document.querySelector("#appearanceBtn")), bgCards: document.querySelectorAll(".bg-card").length, backdropLayers: document.querySelectorAll(".app-backdrop-layer").length, oldStatusPills: Boolean(document.querySelector("#scTop, #rpc")) })',
+      '({ rows: document.querySelectorAll(".row").length, bars: document.querySelectorAll(".wave-bars i").length, bridge: typeof window.scApi, hls: typeof window.Hls, title: document.title, theme: document.documentElement.dataset.theme, settingsSections: document.querySelectorAll(".settings-nav button").length, toggles: document.querySelectorAll(".switch").length, logo: (() => { const img = document.querySelector(".brand-logo"); return img ? [img.complete, img.naturalWidth, img.naturalHeight] : null })(), waveTab: Boolean(document.querySelector("#navWave")), likeBtn: Boolean(document.querySelector("#likeBtn")), fxCanvas: Boolean(document.querySelector("#fxCanvas")), effectButtons: document.querySelectorAll(".effect-grid button").length, intensity: Boolean(document.querySelector("#effectIntensity")), accentSwatches: document.querySelectorAll(".accent-swatch").length, bgCards: document.querySelectorAll(".bg-card").length, backdropLayers: document.querySelectorAll(".app-backdrop-layer").length, oldStatusPills: Boolean(document.querySelector("#scTop, #rpc")) })',
     )
     out('renderer:', JSON.stringify(rendered))
 
@@ -4636,12 +4205,12 @@ async function runSelfTest() {
         hidePromo: document.body.classList.contains('hide-promo'),
       }
     })()`)
-    out('startup customize:', JSON.stringify(startupUi))
+    out('startup appearance:', JSON.stringify(startupUi))
 
-    const customizeUi = await win.webContents.executeJavaScript(`(async () => {
+    const appearanceUi = await win.webContents.executeJavaScript(`(async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
       const result = {}
-      document.querySelector('[data-section="customize"]').click()
+      document.querySelector('[data-section="appearance"]').click()
       await wait(300)
       result.section = (document.querySelector('.set-section.active') || {}).dataset?.section
       result.accentSwatches = document.querySelectorAll('.accent-swatch').length
@@ -4703,7 +4272,7 @@ async function runSelfTest() {
 
       return result
     })()`)
-    out('customize ui:', JSON.stringify(customizeUi))
+    out('appearance ui:', JSON.stringify(appearanceUi))
 
     out('проверяю аккаунт и вкладку лайков…')
     const prevAccount = config.account
@@ -4785,7 +4354,7 @@ async function runSelfTest() {
     if (process.argv.includes('--shots')) {
       await win.webContents.executeJavaScript(`document.querySelector('#settingsBtn').click()`)
       await new Promise((resolve) => setTimeout(resolve, 600))
-      const sections = ['appearance', 'customize', 'launcher', 'playback', 'discord', 'soundcloud', 'about']
+      const sections = ['appearance', 'launcher', 'playback', 'discord', 'soundcloud', 'about']
       for (const section of sections) {
         await win.webContents.executeJavaScript(
           `document.querySelector('[data-section="${section}"]').click()`,
@@ -4810,7 +4379,7 @@ async function runSelfTest() {
       const originalTheme = document.documentElement.dataset.theme
       document.querySelector('#settingsBtn').click()
       await wait(400)
-      document.querySelector('[data-section="customize"]').click()
+      document.querySelector('[data-section="appearance"]').click()
       await wait(250)
       document.querySelector('.theme-card[data-theme="neon"]').click()
       await wait(800)
@@ -4827,7 +4396,7 @@ async function runSelfTest() {
       sw.click()
       await wait(700)
       result.alwaysOnTopOff = sw.getAttribute('aria-checked')
-      document.querySelector('[data-section="customize"]').click()
+      document.querySelector('[data-section="appearance"]').click()
       await wait(250)
       document.querySelector('.theme-card[data-theme="' + originalTheme + '"]').click()
       await wait(800)
@@ -4935,7 +4504,7 @@ async function runSelfTest() {
       const result = { before }
       document.querySelector('#settingsBtn').click()
       await wait(450)
-      document.querySelector('[data-section="customize"]').click()
+      document.querySelector('[data-section="appearance"]').click()
       await wait(300)
 
       const pick = async (mode) => {
@@ -5008,7 +4577,7 @@ async function runSelfTest() {
           oldStatusPills: Boolean(document.querySelector('#scTop, #rpc')),
         }
       })()`)
-      out('appearance ui:', JSON.stringify(appearanceUi))
+      out('backdrop ui:', JSON.stringify(appearanceUi))
     } catch (err) {
       out('appearance ui read failed:', err && err.message)
     }
