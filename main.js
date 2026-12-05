@@ -196,11 +196,14 @@ function loadConfig() {
   const settings = {}
   for (const key of Object.keys(SETTINGS_DEFAULTS)) settings[key] = savedSettings[key]
 
-  return {
-    ...DEFAULTS,
-    ...parsed,
-    settings,
+  // Храним только известную схему: старые ключи удалённых функций не должны
+  // оставаться в config.json после обновления приложения.
+  const clean = { ...DEFAULTS }
+  for (const key of Object.keys(DEFAULTS)) {
+    if (Object.prototype.hasOwnProperty.call(parsed, key)) clean[key] = parsed[key]
   }
+  clean.settings = settings
+  return clean
 }
 
 function saveConfig(patch) {
