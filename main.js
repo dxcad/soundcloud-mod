@@ -11,6 +11,7 @@ const {
   Tray,
   nativeImage,
   safeStorage,
+  globalShortcut,
 } = require('electron')
 const path = require('node:path')
 const { fileURLToPath } = require('node:url')
@@ -190,6 +191,13 @@ let lastActivityPayload = null
 let rpcShutdownStarted = false
 let boundsTimer = null
 let waveCache = null
+let mediaShortcutsRegistered = false
+
+const MEDIA_SHORTCUTS = [
+  ['MediaPlayPause', 'playpause'],
+  ['MediaNextTrack', 'next'],
+  ['MediaPreviousTrack', 'previous'],
+]
 
 /* ------------------------------------------------------------------ cache */
 
@@ -903,10 +911,11 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
 </head>
 <body>
 <div id="player"></div>
-<script src="https://www.youtube.com/iframe_api"></script>
 <script>
 (function () {
-  var token = new URLSearchParams(location.search).get('token') || '';
+  var params = new URLSearchParams(location.search);
+  var token = params.get('token') || '';
+  var startMuted = params.get('mute') === '1';
   var player = null;
   var ready = false;
   var pending = [];
@@ -915,6 +924,10 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
   var poll = 0;
   var apiTimer = setTimeout(function () {
     if (!window.YT || !window.YT.Player) {
+      if (bootPoll) {
+        clearInterval(bootPoll);
+        bootPoll = 0;
+      }
       send('yt:event', { event: 'error', errorCode: 'api' });
     }
   }, 12000);
@@ -936,15 +949,18 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
     var duration = 0;
     var current = 0;
     var playerState = -1;
+    var muted = false;
     try { duration = player.getDuration() * 1000 || 0; } catch (e) {}
     try { current = player.getCurrentTime() * 1000 || 0; } catch (e) {}
     try { playerState = player.getPlayerState(); } catch (e) {}
+    try { muted = player.isMuted(); } catch (e) {}
     send('yt:event', {
       event: 'time',
       videoId: currentVideoId,
       current: current,
       duration: duration,
-      state: playerState
+      state: playerState,
+      muted: muted
     });
   }
 
@@ -984,6 +1000,10 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
       try {
         player.setVolume(Math.max(0, Math.min(100, Number(command.volume) || 0)));
       } catch (e) {}
+    } else if (command.action === 'mute') {
+      try { player.mute(); } catch (e) {}
+    } else if (command.action === 'unmute') {
+      try { player.unMute(); } catch (e) {}
     } else if (command.action === 'stop') {
       try { player.stopVideo(); } catch (e) {}
     }
@@ -996,8 +1016,13 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
     apply(data);
   });
 
-  window.onYouTubeIframeAPIReady = function () {
+  function initPlayer() {
+    if (player) return;
     clearTimeout(apiTimer);
+    if (bootPoll) {
+      clearInterval(bootPoll);
+      bootPoll = 0;
+    }
     player = new YT.Player('player', {
       width: '100%',
       height: '100%',
@@ -1009,6 +1034,7 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
         fs: 0,
         iv_load_policy: 3,
         modestbranding: 1,
+        mute: startMuted ? 1 : 0,
         playsinline: 1,
         rel: 0,
         origin: location.origin
@@ -1016,6 +1042,9 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
       events: {
         onReady: function () {
           ready = true;
+          if (startMuted) {
+            try { player.mute(); } catch (e) {}
+          }
           send('yt:event', { event: 'ready' });
           var queued = pending;
           pending = [];
@@ -1039,11 +1068,19 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
         }
       }
     });
-  };
+  }
+
+  var bootPoll = setInterval(function () {
+    if (!window.YT || !window.YT.Player) return;
+    initPlayer();
+  }, 250);
+
+  window.onYouTubeIframeAPIReady = initPlayer;
 
   send('yt:event', { event: 'bridge' });
 })();
 </script>
+<script src="https://www.youtube.com/iframe_api"></script>
 </body>
 </html>`
 
@@ -3821,6 +3858,42 @@ function destroyTray() {
   tray = null
 }
 
+function sendMediaKey(action) {
+  if (!win || win.isDestroyed()) return
+  const contents = win.webContents
+  if (!contents || contents.isDestroyed()) return
+  contents.send('media:key', action)
+}
+
+// Глобальные мультимедиа-клавиши работают, даже когда окно свёрнуто или
+// скрыто в трей. Media Session остаётся основным каналом для оверлея Windows,
+// а globalShortcut — надёжным запасным путём для клавиатуры.
+function registerMediaShortcuts() {
+  if (mediaShortcutsRegistered) return
+
+  for (const [accelerator, action] of MEDIA_SHORTCUTS) {
+    try {
+      if (globalShortcut.isRegistered(accelerator)) continue
+      const ok = globalShortcut.register(accelerator, () => sendMediaKey(action))
+      if (!ok) console.warn('Мультимедиа-клавиша не зарегистрирована:', accelerator)
+    } catch (err) {
+      console.warn('Мультимедиа-клавиша:', accelerator, err && err.message)
+    }
+  }
+
+  mediaShortcutsRegistered = true
+}
+
+function unregisterMediaShortcuts() {
+  if (!mediaShortcutsRegistered) return
+  for (const [accelerator] of MEDIA_SHORTCUTS) {
+    try {
+      if (globalShortcut.isRegistered(accelerator)) globalShortcut.unregister(accelerator)
+    } catch {}
+  }
+  mediaShortcutsRegistered = false
+}
+
 function showWindow() {
   if (!win || win.isDestroyed()) {
     createWindow()
@@ -5667,6 +5740,7 @@ if (!gotLock) {
 
     createWindow()
     applySettings(getSettings())
+    registerMediaShortcuts()
 
     if (LYRICS_PROBE) {
       const lines = []
@@ -6129,5 +6203,9 @@ if (!gotLock) {
         app.quit()
       }
     }
+  })
+
+  app.on('will-quit', () => {
+    unregisterMediaShortcuts()
   })
 }

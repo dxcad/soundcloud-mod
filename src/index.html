@@ -119,6 +119,77 @@
           <section class="results" id="results" hidden></section>
         </div>
 
+        <section class="lyrics-view clip-view" id="clipView" hidden aria-label="Видеоклип">
+          <div class="lyrics-backdrop" aria-hidden="true">
+            <img class="lyrics-backdrop-img" id="clipBg" alt="" />
+          </div>
+          <span class="lyrics-veil" aria-hidden="true"></span>
+
+          <header class="lyrics-head">
+            <div class="lyrics-now">
+              <span class="lyrics-mini-cover" id="clipCover" aria-hidden="true">
+                <img id="clipCoverImg" alt="" hidden />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="14" rx="2.4" />
+                  <path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none" />
+                </svg>
+              </span>
+              <div class="lyrics-now-text">
+                <span class="lyrics-kicker" id="clipKicker">Видеоклип</span>
+                <h2 class="lyrics-track-title" id="clipTrackTitle"></h2>
+                <span class="lyrics-track-artist" id="clipTrackArtist"></span>
+              </div>
+            </div>
+
+            <div class="lyrics-head-side">
+              <span class="lyrics-source" id="clipSource" hidden></span>
+              <button type="button" class="lyrics-close" id="clipClose" title="Закрыть клип (Esc)" aria-label="Закрыть клип">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+          </header>
+
+          <div class="clip-stage" id="clipStage">
+            <div class="clip-frame-wrap" id="clipFrameWrap">
+              <div class="clip-placeholder" id="clipPlaceholder">
+                <span class="lyrics-spinner" aria-hidden="true"></span>
+                <p id="clipLoadingText">Ищу видеоклип…</p>
+              </div>
+
+              <div class="clip-error" id="clipError" hidden>
+                <span class="clip-error-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                    <rect x="3" y="5" width="18" height="14" rx="2.4" />
+                    <path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none" />
+                    <path d="M4 20 20 4" stroke-linecap="round" />
+                  </svg>
+                </span>
+                <h3>Клип не нашёлся</h3>
+                <p id="clipErrorText">Не удалось найти подходящее видео.</p>
+                <button type="button" class="btn" id="clipRetry">Попробовать снова</button>
+              </div>
+
+              <button type="button" class="clip-hit" id="clipHit" title="Играть / пауза" aria-label="Играть / пауза"></button>
+              <span class="clip-play-orb" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M8 5.2v13.6L19 12z" /></svg>
+              </span>
+
+              <div class="clip-top-actions">
+                <span class="clip-sync-badge" id="clipSyncBadge">Без звука · синхрон с плеером</span>
+                <button type="button" class="clip-fs" id="clipFullscreen" title="На весь экран" aria-label="На весь экран">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+                    <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="clip-subtitle" id="clipSubtitle" hidden></div>
+            </div>
+          </div>
+        </section>
+
         <section class="lyrics-view" id="lyricsView" hidden aria-label="Текст песни">
           <div class="lyrics-backdrop" aria-hidden="true">
             <img class="lyrics-backdrop-img" id="lyricsBg" alt="" />
@@ -281,6 +352,13 @@
           </div>
 
           <div class="extra">
+            <button class="lyrics-btn clip-btn" id="clipBtn" type="button" title="Видеоклип" aria-pressed="false" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2.4" />
+                <path d="m10 9 5 3-5 3V9Z" fill="currentColor" stroke="none" />
+              </svg>
+              <span>Клип</span>
+            </button>
             <button class="lyrics-btn" id="lyricsBtn" type="button" title="Текст песни" aria-pressed="false" disabled>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <rect x="9" y="3.4" width="6" height="10.6" rx="3" />
@@ -310,6 +388,52 @@
                 <path d="M20.4 12.6v1.8a3.6 3.6 0 0 1-3.6 3.6H3.6" />
               </svg>
             </button>
+            <div class="eq-wrap">
+              <button
+                class="tbtn small eq-btn"
+                id="eqBtn"
+                type="button"
+                title="Эквалайзер"
+                aria-pressed="false"
+                aria-expanded="false"
+                aria-controls="eqPopover"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                  <path d="M5 4v4.4M5 15.6V20M12 4v8.4M12 19.6V20M19 4v1.4M19 12.6V20" />
+                  <circle cx="5" cy="12" r="2.2" />
+                  <circle cx="12" cy="16" r="2.2" />
+                  <circle cx="19" cy="9" r="2.2" />
+                </svg>
+              </button>
+
+              <div class="eq-popover" id="eqPopover" role="dialog" aria-label="Эквалайзер" hidden>
+                <div class="eq-head">
+                  <div class="eq-title">
+                    <b>Эквалайзер</b>
+                    <span>10 полос · ±12 дБ</span>
+                  </div>
+                  <div class="eq-head-actions">
+                    <button
+                      class="switch"
+                      id="eqToggle"
+                      type="button"
+                      role="switch"
+                      aria-checked="false"
+                      aria-label="Включить эквалайзер"
+                    ></button>
+                    <button class="eq-close" id="eqClose" type="button" title="Закрыть">&#10005;</button>
+                  </div>
+                </div>
+
+                <div class="eq-presets" id="eqPresets"></div>
+                <div class="eq-bands" id="eqBands"></div>
+
+                <div class="eq-foot">
+                  <span class="eq-status" id="eqStatus">Выключен</span>
+                  <button class="text-btn" id="eqReset" type="button">Сбросить</button>
+                </div>
+              </div>
+            </div>
             <div class="vol">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                 <path d="M4 9.2h3.1L11.6 5.6v12.8L7.1 14.8H4z" />

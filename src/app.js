@@ -50,7 +50,20 @@ const els = {
   shuffle: $('#shuffleBtn'),
   repeat: $('#repeatBtn'),
   likeBtn: $('#likeBtn'),
+  clipBtn: $('#clipBtn'),
   lyricsBtn: $('#lyricsBtn'),
+
+  eqBtn: $('#eqBtn'),
+  eqPopover: $('#eqPopover'),
+  eqToggle: $('#eqToggle'),
+  eqClose: $('#eqClose'),
+  eqReset: $('#eqReset'),
+  eqBands: $('#eqBands'),
+  eqPresets: $('#eqPresets'),
+  eqStatus: $('#eqStatus'),
+  eqBandInputs: [],
+  eqBandValues: [],
+  eqPresetButtons: [],
 
   lyricsView: $('#lyricsView'),
   lyricsBg: $('#lyricsBg'),
@@ -81,6 +94,27 @@ const els = {
   lyricsEditorClose: $('#lyricsEditorClose'),
   lyricsEditorCancel: $('#lyricsEditorCancel'),
   lyricsEditorDelete: $('#lyricsEditorDelete'),
+
+  clipView: $('#clipView'),
+  clipBg: $('#clipBg'),
+  clipCoverImg: $('#clipCoverImg'),
+  clipTrackTitle: $('#clipTrackTitle'),
+  clipTrackArtist: $('#clipTrackArtist'),
+  clipKicker: $('#clipKicker'),
+  clipSource: $('#clipSource'),
+  clipClose: $('#clipClose'),
+  clipStage: $('#clipStage'),
+  clipFrameWrap: $('#clipFrameWrap'),
+  clipPlaceholder: $('#clipPlaceholder'),
+  clipLoadingText: $('#clipLoadingText'),
+  clipError: $('#clipError'),
+  clipErrorText: $('#clipErrorText'),
+  clipRetry: $('#clipRetry'),
+  clipHit: $('#clipHit'),
+  clipSubtitle: $('#clipSubtitle'),
+  clipFullscreen: $('#clipFullscreen'),
+  clipSyncBadge: $('#clipSyncBadge'),
+  clipFrame: null,
 
   toast: $('#toast'),
   updateCard: $('#updateCard'),
@@ -246,11 +280,62 @@ const SETTINGS_DEFAULTS = {
   discordShowButtons: true,
 }
 
+const EQ_BANDS = [
+  { hz: 32, label: '32' },
+  { hz: 64, label: '64' },
+  { hz: 125, label: '125' },
+  { hz: 250, label: '250' },
+  { hz: 500, label: '500' },
+  { hz: 1000, label: '1K' },
+  { hz: 2000, label: '2K' },
+  { hz: 4000, label: '4K' },
+  { hz: 8000, label: '8K' },
+  { hz: 16000, label: '16K' },
+]
+
+const EQ_PRESETS = [
+  {
+    id: 'flat',
+    name: 'Обычный',
+    hint: 'Flat · все полосы на 0 дБ',
+    gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  },
+  {
+    id: 'bass',
+    name: 'Bass Boost',
+    hint: 'Плавный подъём низких частот',
+    gains: [7, 6, 4, 1, 0, 0, 0, 0, 0, 0],
+  },
+  {
+    id: 'phonk',
+    name: 'Phonk / Hardstyle',
+    hint: 'Мощный саб-бас и яркие высокие частоты',
+    gains: [10, 8, 5, 1, -2, -3, -1, 2, 4, 6],
+  },
+  {
+    id: 'vocal',
+    name: 'Вокал / Подкаст',
+    hint: 'Акцент на средних частотах 500 Гц – 4 кГц',
+    gains: [-3, -2, 0, 2, 4, 5, 5, 4, 1, 0],
+  },
+  {
+    id: 'night',
+    name: 'Ночной режим',
+    hint: 'Мягкий бас и сглаженные высокие',
+    gains: [-4, -3, -2, -1, 0, 0, -1, -2, -3, -4],
+  },
+]
+
+const EQ_STORAGE_KEY = 'sc_equalizer_v1'
+const EQ_GAIN_MIN = -12
+const EQ_GAIN_MAX = 12
+
 const APPEARANCE_KEY = 'sc_appearance_v1'
 const CUSTOM_BG_KEY = 'sc_bg_custom_v1'
 const LYRICS_CACHE_KEY = 'sc_lyrics_cache_v3'
 const LYRICS_MANUAL_KEY = 'sc_lyrics_manual_v1'
 const LYRICS_OFFSET_KEY = 'sc_lyrics_offset_v1'
+const CLIP_CACHE_KEY = 'sc_clip_cache_v1'
 
 const DEFAULT_APPEARANCE = {
   background: 'default',
@@ -445,6 +530,21 @@ const state = {
   playlistTracks: [],
   profileSheet: null,
   pendingSeek: null,
+  clipOpen: false,
+  clipReturnScroll: 0,
+  clipReturnView: '',
+  clip: {
+    trackId: '',
+    status: 'idle',
+    videoId: '',
+    title: '',
+    author: '',
+    query: '',
+    candidates: [],
+    index: 0,
+    error: '',
+    searched: false,
+  },
   lyricsOpen: false,
   lyricsReturnScroll: 0,
   lyrics: {
@@ -491,6 +591,17 @@ let audioCtx = null
 let audioSource = null
 let audioAnalyser = null
 let audioFreqData = null
+let audioEqFilters = []
+let audioGraphBypassed = false
+let equalizer = readEqualizer()
+let eqBlocked = false
+let eqBlockedReason = ''
+let lastMediaPositionUpdate = 0
+let lastGlobalMediaKeyAt = 0
+let lastSessionMediaActionAt = 0
+let lastMediaActionKey = ''
+let lastMediaActionSource = ''
+let lastMediaActionAt = 0
 let vizRaf = 0
 let vizLastFrame = 0
 let vizBars = []
@@ -519,6 +630,24 @@ const ytPlayer = {
   ended: false,
   failed: false,
 }
+
+const clipPlayer = {
+  ready: false,
+  pending: [],
+  videoId: '',
+  time: 0,
+  duration: 0,
+  playing: false,
+  state: -1,
+  muted: true,
+  loadTimer: 0,
+  lastSeekAt: 0,
+  fallbackBusy: false,
+}
+
+let clipLoadToken = 0
+let clipCacheStore = null
+let lastClipLyric = ''
 
 /* ------------------------------------------------------------------ utils */
 
@@ -1640,6 +1769,7 @@ function setProgress(ms, forceText = false) {
   }
 
   updateProgressNodes(ratio)
+  if (state.clipOpen) syncClipPlayback()
 }
 
 /* ------------------------------------------------------------------ home */
@@ -5390,11 +5520,101 @@ function resumeAudioContext() {
   } catch {}
 }
 
+function normalizeEqGain(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return 0
+  return clamp(Math.round(number), EQ_GAIN_MIN, EQ_GAIN_MAX)
+}
+
+function readEqualizer() {
+  const fallback = {
+    enabled: false,
+    preset: 'flat',
+    gains: EQ_BANDS.map(() => 0),
+  }
+  try {
+    const raw = JSON.parse(localStorage.getItem(EQ_STORAGE_KEY) || 'null')
+    if (!raw || typeof raw !== 'object') return fallback
+
+    const savedGains = Array.isArray(raw.gains) ? raw.gains : []
+    const gains = EQ_BANDS.map((_, index) => normalizeEqGain(savedGains[index]))
+    const preset = EQ_PRESETS.some((item) => item.id === raw.preset) ? raw.preset : 'custom'
+    return { enabled: Boolean(raw.enabled), preset, gains }
+  } catch {
+    return fallback
+  }
+}
+
+function saveEqualizer() {
+  try {
+    localStorage.setItem(EQ_STORAGE_KEY, JSON.stringify(equalizer))
+  } catch {}
+}
+
+function buildEqualizerFilters() {
+  if (!audioCtx) return []
+  return EQ_BANDS.map((band, index) => {
+    const filter = audioCtx.createBiquadFilter()
+    if (index === 0) filter.type = 'lowshelf'
+    else if (index === EQ_BANDS.length - 1) filter.type = 'highshelf'
+    else filter.type = 'peaking'
+    filter.frequency.value = band.hz
+    filter.Q.value = 1.1
+    filter.gain.value = 0
+    return filter
+  })
+}
+
+function applyEqualizerGains() {
+  if (!audioEqFilters.length) return
+  const now = audioCtx ? audioCtx.currentTime : 0
+  const active = Boolean(equalizer.enabled) && !eqBlocked
+
+  audioEqFilters.forEach((filter, index) => {
+    const target = active ? normalizeEqGain(equalizer.gains[index]) : 0
+    try {
+      filter.gain.cancelScheduledValues(now)
+      filter.gain.setTargetAtTime(target, now, 0.015)
+    } catch {
+      try {
+        filter.gain.value = target
+      } catch {}
+    }
+  })
+}
+
+// Web Audio нельзя подключать к потоку без CORS: источник начнёт отдавать
+// тишину. Поэтому граф создаётся только для локального медиа-прокси, blob
+// (HLS через MSE) или локальных файлов. Для остальных потоков звук идёт
+// напрямую через <audio>, а эквалайзер остаётся в обходе.
+function streamAllowsAudioGraph() {
+  const url = String(lastStreamUrl || audio.currentSrc || '')
+  if (!url) return false
+  if (/^(blob:|data:|file:)/i.test(url)) return true
+  try {
+    const parsed = new URL(url)
+    const local = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost'
+    // Прокси отдаёт CORS-заголовки, но после CORS-повтора crossorigin снят.
+    // В таком режиме Web Audio получил бы тишину, поэтому остаёмся в обходе.
+    if (local && audio.crossOrigin !== 'anonymous') return false
+    return local
+  } catch {
+    return false
+  }
+}
+
+function setEqBlocked(value, reason = '') {
+  eqBlocked = Boolean(value)
+  eqBlockedReason = eqBlocked ? reason : ''
+}
+
 function ensureAudioGraph() {
   // MediaElementSource создаётся ровно один раз за жизнь страницы: повторный
   // createMediaElementSource для того же <audio> выбрасывает исключение.
   if (audioSource) {
     resumeAudioContext()
+    if (audioGraphBypassed) return false
+    applyEqualizerGains()
     return Boolean(audioAnalyser)
   }
   if (vizBlocked) return false
@@ -5415,23 +5635,409 @@ function ensureAudioGraph() {
     }
 
     audioSource = audioCtx.createMediaElementSource(audio)
-    audioSource.connect(audioAnalyser)
+
+    if (!audioEqFilters.length) {
+      try {
+        audioEqFilters = buildEqualizerFilters()
+      } catch {
+        audioEqFilters = []
+      }
+    }
+
+    let output = audioSource
+    for (const filter of audioEqFilters) {
+      output.connect(filter)
+      output = filter
+    }
+    output.connect(audioAnalyser)
     audioAnalyser.connect(audioCtx.destination)
+
+    if (equalizer.enabled && !audioEqFilters.length) {
+      setEqBlocked(true, 'audio')
+    }
+    applyEqualizerGains()
     resumeAudioContext()
     return true
   } catch {
     vizBlocked = true
+    setEqBlocked(true, 'audio')
     // Если источник уже успел создаться, звук нельзя оставлять без выхода.
     try {
-      if (audioSource && audioCtx) audioSource.connect(audioCtx.destination)
+      if (audioSource && audioCtx) {
+        try {
+          audioSource.disconnect()
+        } catch {}
+        audioSource.connect(audioCtx.destination)
+        audioGraphBypassed = true
+      }
     } catch {}
+    updateEqualizerUi()
     return false
   }
 }
 
+function primeAudioGraph() {
+  if (!state.track || isYouTubeTrack(state.track)) return false
+  if (customizer.visualizer === 'off' && !equalizer.enabled) return false
+  if (!streamAllowsAudioGraph()) return false
+  return ensureAudioGraph()
+}
+
+function syncEqualizerAudio() {
+  if (!equalizer.enabled) {
+    setEqBlocked(false)
+    applyEqualizerGains()
+    updateEqualizerUi()
+    return
+  }
+
+  if (!state.track) {
+    setEqBlocked(false)
+    applyEqualizerGains()
+    updateEqualizerUi()
+    return
+  }
+
+  if (isYouTubeTrack(state.track)) {
+    setEqBlocked(true, 'youtube')
+    applyEqualizerGains()
+    updateEqualizerUi()
+    return
+  }
+
+  if (!streamAllowsAudioGraph()) {
+    setEqBlocked(true, 'cors')
+    applyEqualizerGains()
+    updateEqualizerUi()
+    return
+  }
+
+  const ok = ensureAudioGraph()
+  setEqBlocked(!ok, ok ? '' : 'audio')
+  applyEqualizerGains()
+  updateEqualizerUi()
+}
+
+function renderEqualizerBands() {
+  if (!els.eqBands || els.eqBands.dataset.ready === '1') return
+  const fragment = document.createDocumentFragment()
+  els.eqBandInputs = []
+  els.eqBandValues = []
+
+  EQ_BANDS.forEach((band, index) => {
+    const column = document.createElement('div')
+    column.className = 'eq-band'
+
+    const value = document.createElement('span')
+    value.className = 'eq-band-value'
+    value.textContent = '0'
+
+    const wrap = document.createElement('div')
+    wrap.className = 'eq-slider-wrap'
+
+    const input = document.createElement('input')
+    input.type = 'range'
+    input.className = 'eq-slider'
+    input.min = String(EQ_GAIN_MIN)
+    input.max = String(EQ_GAIN_MAX)
+    input.step = '1'
+    input.value = '0'
+    input.title = band.hz >= 1000 ? `${band.hz / 1000} кГц` : `${band.hz} Гц`
+    input.setAttribute('aria-label', input.title)
+    input.addEventListener('input', () => {
+      equalizer.gains[index] = normalizeEqGain(input.value)
+      equalizer.preset = 'custom'
+      saveEqualizer()
+      applyEqualizerGains()
+      updateEqualizerUi()
+    })
+    wrap.appendChild(input)
+
+    const label = document.createElement('span')
+    label.className = 'eq-band-freq'
+    label.textContent = band.label
+
+    column.append(value, wrap, label)
+    fragment.appendChild(column)
+    els.eqBandInputs.push(input)
+    els.eqBandValues.push(value)
+  })
+
+  els.eqBands.replaceChildren(fragment)
+  els.eqBands.dataset.ready = '1'
+}
+
+function renderEqualizerPresets() {
+  if (!els.eqPresets || els.eqPresets.dataset.ready === '1') return
+  const fragment = document.createDocumentFragment()
+  els.eqPresetButtons = []
+
+  EQ_PRESETS.forEach((preset) => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'eq-preset'
+    button.dataset.preset = preset.id
+    button.textContent = preset.name
+    button.title = preset.hint
+    button.addEventListener('click', () => applyEqualizerPreset(preset.id))
+    fragment.appendChild(button)
+    els.eqPresetButtons.push(button)
+  })
+
+  els.eqPresets.replaceChildren(fragment)
+  els.eqPresets.dataset.ready = '1'
+}
+
+function equalizerBlockedLabel() {
+  if (!equalizer.enabled) return 'Выключен'
+  if (!state.track) return 'Применится к следующему треку'
+  if (!eqBlocked) return 'Активен'
+  if (eqBlockedReason === 'youtube') return 'Для YouTube недоступен'
+  if (eqBlockedReason === 'cors') return 'Поток без CORS · обход'
+  if (eqBlockedReason === 'idle') return 'Применится к следующему треку'
+  return 'Web Audio недоступен'
+}
+
+function updateEqualizerUi() {
+  const enabled = Boolean(equalizer.enabled)
+
+  if (els.eqBtn) {
+    els.eqBtn.classList.toggle('active', enabled)
+    els.eqBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false')
+    els.eqBtn.title = enabled ? 'Эквалайзер включён' : 'Эквалайзер'
+  }
+
+  if (els.eqToggle) {
+    els.eqToggle.setAttribute('aria-checked', enabled ? 'true' : 'false')
+    els.eqToggle.setAttribute('aria-label', enabled ? 'Выключить эквалайзер' : 'Включить эквалайзер')
+  }
+
+  els.eqBandInputs.forEach((input, index) => {
+    const gain = normalizeEqGain(equalizer.gains[index])
+    if (input.value !== String(gain)) input.value = String(gain)
+    input.setAttribute('aria-valuetext', `${gain > 0 ? '+' : ''}${gain} дБ`)
+  })
+
+  els.eqBandValues.forEach((value, index) => {
+    const gain = normalizeEqGain(equalizer.gains[index])
+    value.textContent = `${gain > 0 ? '+' : ''}${gain}`
+    value.classList.toggle('positive', gain > 0)
+    value.classList.toggle('negative', gain < 0)
+  })
+
+  els.eqPresetButtons.forEach((button) => {
+    button.classList.toggle('active', button.dataset.preset === equalizer.preset)
+  })
+
+  if (els.eqStatus) {
+    const warning = enabled && eqBlocked && eqBlockedReason !== 'idle'
+    els.eqStatus.textContent = equalizerBlockedLabel()
+    els.eqStatus.classList.toggle('warn', warning)
+  }
+}
+
+function setEqualizerEnabled(enabled) {
+  equalizer.enabled = Boolean(enabled)
+  saveEqualizer()
+  syncEqualizerAudio()
+}
+
+function applyEqualizerPreset(id) {
+  const preset = EQ_PRESETS.find((item) => item.id === id)
+  if (!preset) return
+  equalizer.preset = preset.id
+  equalizer.gains = preset.gains.slice()
+  saveEqualizer()
+  applyEqualizerGains()
+  updateEqualizerUi()
+}
+
+function resetEqualizer() {
+  equalizer.preset = 'flat'
+  equalizer.gains = EQ_BANDS.map(() => 0)
+  saveEqualizer()
+  applyEqualizerGains()
+  updateEqualizerUi()
+}
+
+function setEqPopoverOpen(open) {
+  if (!els.eqPopover || !els.eqBtn) return
+  els.eqPopover.hidden = !open
+  els.eqBtn.setAttribute('aria-expanded', open ? 'true' : 'false')
+  if (open) {
+    renderEqualizerBands()
+    renderEqualizerPresets()
+    updateEqualizerUi()
+  }
+}
+
+function wireEqualizer() {
+  renderEqualizerBands()
+  renderEqualizerPresets()
+  updateEqualizerUi()
+
+  if (els.eqBtn) {
+    els.eqBtn.addEventListener('click', () => {
+      setEqPopoverOpen(Boolean(els.eqPopover && els.eqPopover.hidden))
+    })
+  }
+  if (els.eqClose) els.eqClose.addEventListener('click', () => setEqPopoverOpen(false))
+  if (els.eqToggle) {
+    els.eqToggle.addEventListener('click', () => {
+      setEqualizerEnabled(!equalizer.enabled)
+    })
+  }
+  if (els.eqReset) els.eqReset.addEventListener('click', resetEqualizer)
+
+  document.addEventListener('click', (event) => {
+    if (!els.eqPopover || els.eqPopover.hidden) return
+    if (event.target.closest('.eq-wrap')) return
+    setEqPopoverOpen(false)
+  })
+}
+
+/* ------------------------------------------------------------ MediaSession */
+
+function mediaSessionArtwork(track) {
+  const src = track && track.artwork ? String(track.artwork) : ''
+  if (!src) return []
+  const artwork = [{ src, sizes: '500x500' }]
+  return artwork
+}
+
+function updateMediaSessionMetadata(track = state.track) {
+  if (!('mediaSession' in navigator)) return
+  if (!track) {
+    try {
+      navigator.mediaSession.metadata = null
+    } catch {}
+    return
+  }
+
+  try {
+    const MediaMetadataCtor = window.MediaMetadata
+    if (!MediaMetadataCtor) return
+    navigator.mediaSession.metadata = new MediaMetadataCtor({
+      title: track.title || 'Без названия',
+      artist: track.user || 'SoundCloud',
+      album: 'SoundCloud Mod',
+      artwork: mediaSessionArtwork(track),
+    })
+  } catch {}
+}
+
+function updateMediaSessionPosition(force = false) {
+  if (!('mediaSession' in navigator)) return
+  const mediaSession = navigator.mediaSession
+  if (typeof mediaSession.setPositionState !== 'function') return
+
+  const now = Date.now()
+  if (!force && now - lastMediaPositionUpdate < 1000) return
+  lastMediaPositionUpdate = now
+
+  const duration = Math.max(0, Number(state.duration) || 0) / 1000
+  if (!state.track || !(duration > 0)) {
+    try {
+      mediaSession.setPositionState()
+    } catch {}
+    return
+  }
+
+  const position = clamp(trackPositionMs() / 1000, 0, Math.max(0, duration - 0.05))
+  try {
+    mediaSession.setPositionState({
+      duration,
+      playbackRate: 1,
+      position,
+    })
+  } catch {}
+}
+
+function updateMediaSessionPlaybackState(playing = state.playing) {
+  if (!('mediaSession' in navigator)) return
+  try {
+    navigator.mediaSession.playbackState = state.track ? (playing ? 'playing' : 'paused') : 'none'
+  } catch {}
+  updateMediaSessionPosition(true)
+}
+
+function runMediaAction(action, source = 'ui') {
+  const now = Date.now()
+
+  if (source === 'global') {
+    if (now - lastGlobalMediaKeyAt < 220) return
+    lastGlobalMediaKeyAt = now
+  } else if (source === 'session') {
+    if (now - lastSessionMediaActionAt < 220) return
+    lastSessionMediaActionAt = now
+  }
+
+  // Одно нажатие иногда приходит и от globalShortcut, и от Media Session.
+  if (
+    action === lastMediaActionKey &&
+    source !== lastMediaActionSource &&
+    now - lastMediaActionAt < 320
+  ) {
+    return
+  }
+  lastMediaActionKey = action
+  lastMediaActionSource = source
+  lastMediaActionAt = now
+
+  if (action === 'playpause' || action === 'toggle') {
+    togglePlay()
+  } else if (action === 'play') {
+    if (!state.playing) togglePlay()
+  } else if (action === 'pause') {
+    if (state.playing) togglePlay()
+  } else if (action === 'next') {
+    playNext(false)
+  } else if (action === 'previous') {
+    playPrev()
+  } else if (action === 'stop') {
+    if (state.playing) togglePlay()
+  }
+}
+
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) return
+  const mediaSession = navigator.mediaSession
+  const bind = (action, handler) => {
+    try {
+      mediaSession.setActionHandler(action, handler)
+    } catch {}
+  }
+
+  bind('play', () => runMediaAction('play', 'session'))
+  bind('pause', () => runMediaAction('pause', 'session'))
+  bind('previoustrack', () => runMediaAction('previous', 'session'))
+  bind('nexttrack', () => runMediaAction('next', 'session'))
+  bind('seekto', (details) => {
+    if (!details || !Number.isFinite(details.seekTime)) return
+    seekTo(details.seekTime * 1000)
+  })
+  bind('seekbackward', (details) => {
+    const offset = details && Number.isFinite(details.seekOffset) ? details.seekOffset : 10
+    seekTo(trackPositionMs() - offset * 1000)
+  })
+  bind('seekforward', (details) => {
+    const offset = details && Number.isFinite(details.seekOffset) ? details.seekOffset : 10
+    seekTo(trackPositionMs() + offset * 1000)
+  })
+
+  if (api && typeof api.onMediaKey === 'function') {
+    try {
+      api.onMediaKey((action) => runMediaAction(action, 'global'))
+    } catch {}
+  }
+}
+
 function primeVisualizer() {
-  if (customizer.visualizer === 'off') return
-  if (!isYouTubeTrack(state.track)) ensureAudioGraph()
+  if (customizer.visualizer === 'off') {
+    syncVisualizerLoop()
+    return
+  }
+  if (!isYouTubeTrack(state.track)) primeAudioGraph()
   else resumeAudioContext()
   syncVisualizerLoop()
 }
@@ -5760,6 +6366,7 @@ function attachProgressiveStream(session, stream) {
     audio.crossOrigin = 'anonymous'
   }
   audio.src = stream.url
+  syncEqualizerAudio()
   armStreamWatchdog(session.token)
   audio.play().catch((err) => {
     if (!err || err.name === 'AbortError') return
@@ -5792,6 +6399,7 @@ function attachHlsStream(session, stream) {
 
   instance.loadSource(stream.url)
   instance.attachMedia(audio)
+  syncEqualizerAudio()
   armStreamWatchdog(session.token)
 }
 
@@ -5922,6 +6530,9 @@ function setPlayingState(playing) {
   syncRpc()
   syncVisualizerLoop()
   updateVizStatus()
+  updateMediaSessionPlaybackState(state.playing)
+  syncEqualizerAudio()
+  if (state.clipOpen) syncClipPlayback(true)
 }
 
 async function startYouTubeTrack(track) {
@@ -6015,6 +6626,7 @@ function onYouTubeEvent(data) {
 
     setProgress(ytPlayer.current)
     if (state.lyricsOpen) syncLyricsTime(ytPlayer.current)
+    updateMediaSessionPosition()
     return
   }
 
@@ -6058,6 +6670,708 @@ function onYouTubeError(code) {
   showToast(message)
 }
 
+/* --------------------------------------------------------------- видеоклип */
+
+function getClipCache() {
+  if (!clipCacheStore) clipCacheStore = readJsonStorage(CLIP_CACHE_KEY, {})
+  return clipCacheStore
+}
+
+function clipQueryForTrack(track) {
+  if (!track) return ''
+  const artist = String(track.user || '').trim()
+  const title = String(track.title || '').trim()
+  const titled = /\S\s+[–—-]\s+\S/.test(title)
+  if (titled) return `${title} official video`
+  return `${artist}${artist && title ? ' - ' : ''}${title} official video`.trim()
+}
+
+function clipCandidateFromTrack(track) {
+  return {
+    videoId: String((track && track.videoId) || ''),
+    title: String((track && track.title) || ''),
+    user: String((track && track.user) || ''),
+  }
+}
+
+function clipCandidatesFromResult(result) {
+  const tracks = (result && Array.isArray(result.tracks) && result.tracks) || []
+  const seen = new Set()
+  const candidates = []
+
+  for (const track of tracks) {
+    const videoId = String((track && track.videoId) || '').trim()
+    if (!videoId || seen.has(videoId)) continue
+    seen.add(videoId)
+    candidates.push({
+      videoId,
+      title: String((track && track.title) || ''),
+      user: String((track && track.user) || ''),
+    })
+    if (candidates.length >= 12) break
+  }
+
+  return candidates
+}
+
+function readCachedClip(track) {
+  if (!track) return null
+  const entry = getClipCache()[String(track.id)]
+  if (!entry || !entry.videoId) return null
+
+  const candidates = Array.isArray(entry.candidates)
+    ? entry.candidates
+        .map((candidate) => ({
+          videoId: String((candidate && candidate.videoId) || ''),
+          title: String((candidate && candidate.title) || ''),
+          user: String((candidate && candidate.user) || ''),
+        }))
+        .filter((candidate) => candidate.videoId)
+    : []
+
+  if (!candidates.some((candidate) => candidate.videoId === String(entry.videoId))) {
+    candidates.unshift({
+      videoId: String(entry.videoId),
+      title: String(entry.title || ''),
+      user: String(entry.author || ''),
+    })
+  }
+
+  const index = Math.max(
+    0,
+    candidates.findIndex((candidate) => candidate.videoId === String(entry.videoId)),
+  )
+
+  return {
+    videoId: String(entry.videoId),
+    title: String(entry.title || ''),
+    author: String(entry.author || ''),
+    query: String(entry.query || ''),
+    candidates,
+    index,
+    searched: Boolean(entry.searched),
+  }
+}
+
+function cacheCurrentClip() {
+  const track = state.track
+  const clip = state.clip
+  if (!track || !clip.videoId) return
+  if (clip.trackId !== String(track.id)) return
+
+  const store = getClipCache()
+  store[String(track.id)] = {
+    videoId: clip.videoId,
+    title: clip.title,
+    author: clip.author,
+    query: clip.query,
+    candidates: clip.candidates.slice(0, 12),
+    searched: Boolean(clip.searched),
+    at: Date.now(),
+  }
+
+  const keys = Object.keys(store)
+  if (keys.length > 120) {
+    keys
+      .sort((a, b) => (Number(store[a].at) || 0) - (Number(store[b].at) || 0))
+      .slice(0, keys.length - 120)
+      .forEach((key) => delete store[key])
+  }
+
+  writeJsonStorage(CLIP_CACHE_KEY, store)
+}
+
+function clearCachedClip(track) {
+  if (!track) return
+  const store = getClipCache()
+  if (!Object.prototype.hasOwnProperty.call(store, String(track.id))) return
+  delete store[String(track.id)]
+  writeJsonStorage(CLIP_CACHE_KEY, store)
+}
+
+function setClipButtonState(open) {
+  if (!els.clipBtn) return
+  els.clipBtn.classList.toggle('active', Boolean(open))
+  els.clipBtn.setAttribute('aria-pressed', open ? 'true' : 'false')
+  els.clipBtn.title = open ? 'Скрыть видеоклип' : 'Видеоклип'
+}
+
+function updateClipHeader(track) {
+  if (!els.clipView) return
+
+  if (!track) {
+    els.clipTrackTitle.textContent = ''
+    els.clipTrackArtist.textContent = ''
+    setLyricsImage(els.clipBg, '')
+    setLyricsImage(els.clipCoverImg, '')
+    els.clipSource.hidden = true
+    return
+  }
+
+  els.clipTrackTitle.textContent = track.title || 'Без названия'
+  els.clipTrackArtist.textContent = track.user || 'Неизвестный автор'
+  setLyricsImage(els.clipBg, track.artwork || '')
+  setLyricsImage(els.clipCoverImg, track.artwork || '')
+
+  const clip = state.clip
+  if (clip.videoId) {
+    els.clipSource.hidden = false
+    els.clipSource.textContent = 'YouTube'
+    els.clipSource.title = clip.title || 'Видеоклип'
+  } else {
+    els.clipSource.hidden = true
+  }
+}
+
+function updateClipUi() {
+  if (!els.clipView) return
+  const clip = state.clip
+  const loading = clip.status === 'searching' || clip.status === 'loading'
+  const failed = clip.status === 'error'
+
+  els.clipPlaceholder.hidden = !loading
+  els.clipLoadingText.textContent =
+    clip.status === 'searching' ? 'Ищу видеоклип…' : 'Загружаю видео…'
+  els.clipError.hidden = !failed
+  if (failed) els.clipErrorText.textContent = clip.error || 'Не удалось открыть клип.'
+  els.clipView.setAttribute('aria-busy', loading ? 'true' : 'false')
+
+  if (clip.videoId) {
+    els.clipSource.hidden = false
+    els.clipSource.textContent = 'YouTube'
+    els.clipSource.title = clip.title || 'Видеоклип'
+  } else {
+    els.clipSource.hidden = true
+  }
+
+  updateClipPlayOverlay()
+}
+
+function updateClipPlayOverlay() {
+  if (!els.clipFrameWrap) return
+  const ready = Boolean(state.clip.videoId) && state.clip.status === 'ready'
+  const paused = ready && !trackIsPlaying()
+  els.clipFrameWrap.classList.toggle('paused', paused)
+}
+
+function updateClipSubtitle(force = false) {
+  if (!els.clipSubtitle) return
+  const lyrics = state.lyrics
+  const show =
+    state.clipOpen &&
+    lyrics.status === 'ready' &&
+    lyrics.synced &&
+    lyrics.lines.length > 0
+
+  if (!show) {
+    if (!els.clipSubtitle.hidden) els.clipSubtitle.hidden = true
+    if (els.clipSubtitle.textContent) els.clipSubtitle.textContent = ''
+    lastClipLyric = ''
+    return
+  }
+
+  const index = findActiveLyricsIndex(trackPositionMs())
+  const text = index >= 0 ? String((lyrics.lines[index] && lyrics.lines[index].text) || '').trim() : ''
+  if (!force && text === lastClipLyric) return
+  lastClipLyric = text
+  els.clipSubtitle.textContent = text
+  els.clipSubtitle.hidden = !text
+}
+
+function ensureClipLyrics(track) {
+  if (!track) return
+  const id = String(track.id)
+  if (state.lyrics.trackId !== id || state.lyrics.status === 'idle') {
+    loadLyrics(track)
+  }
+}
+
+function currentClipCandidate() {
+  const clip = state.clip
+  const candidate = clip.candidates[clip.index]
+  if (candidate && candidate.videoId) return candidate
+  if (clip.videoId) {
+    return { videoId: clip.videoId, title: clip.title, user: clip.author }
+  }
+  return null
+}
+
+function destroyClipPlayer() {
+  if (clipPlayer.loadTimer) {
+    clearTimeout(clipPlayer.loadTimer)
+    clipPlayer.loadTimer = 0
+  }
+
+  const frame = els.clipFrame
+  els.clipFrame = null
+  clipPlayer.ready = false
+  clipPlayer.pending = []
+  clipPlayer.videoId = ''
+  clipPlayer.time = 0
+  clipPlayer.duration = 0
+  clipPlayer.playing = false
+  clipPlayer.state = -1
+  clipPlayer.muted = true
+  clipPlayer.lastSeekAt = 0
+
+  if (frame) {
+    try {
+      frame.src = 'about:blank'
+    } catch {}
+    frame.remove()
+  }
+}
+
+async function mountClipPlayer() {
+  if (!state.clipOpen || document.hidden) return false
+  if (els.clipFrame) return true
+
+  const ok = await ensureYouTubeFrame()
+  if (!ok || !state.clipOpen || document.hidden) return false
+
+  const separator = ytPlayer.bridgeUrl.includes('?') ? '&' : '?'
+  const frame = document.createElement('iframe')
+  frame.id = 'clipFrame'
+  frame.className = 'clip-frame'
+  frame.title = 'Видеоклип'
+  frame.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'
+  frame.referrerPolicy = 'strict-origin-when-cross-origin'
+  frame.src = ytPlayer.bridgeUrl + separator + 'mute=1'
+
+  els.clipFrame = frame
+  clipPlayer.ready = false
+  clipPlayer.pending = []
+  els.clipFrameWrap.insertBefore(frame, els.clipFrameWrap.firstChild)
+  return true
+}
+
+function clipSend(command) {
+  if (!command || !state.clipOpen || !els.clipFrame) return false
+  if (!clipPlayer.ready) {
+    clipPlayer.pending.push(command)
+    return false
+  }
+
+  const target = els.clipFrame.contentWindow
+  if (!target) {
+    clipPlayer.pending.push(command)
+    return false
+  }
+
+  try {
+    target.postMessage(
+      { type: 'yt:command', token: ytPlayer.token, ...command },
+      '*',
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+function flushClipQueue() {
+  if (!clipPlayer.pending.length) return
+  const pending = clipPlayer.pending
+  clipPlayer.pending = []
+  for (const command of pending) clipSend(command)
+}
+
+function clipMainBuffering() {
+  if (isYouTubeTrack(state.track)) return false
+  return audio.seeking || audio.readyState < 2
+}
+
+function syncClipPlayback(force = false) {
+  updateClipPlayOverlay()
+  updateClipSubtitle()
+  if (!state.clipOpen || !clipPlayer.ready || !state.clip.videoId || document.hidden) return
+
+  const playing = trackIsPlaying() && !clipMainBuffering()
+  if (playing !== clipPlayer.playing) {
+    clipPlayer.playing = playing
+    clipSend({ action: playing ? 'play' : 'pause' })
+  }
+
+  if (clipPlayer.duration > 0) {
+    const target = trackPositionMs() / 1000
+    const drift = Math.abs((clipPlayer.time || 0) - target)
+    const now = Date.now()
+    if (drift > 1.2 && (force || now - clipPlayer.lastSeekAt > 1500)) {
+      clipPlayer.lastSeekAt = now
+      clipPlayer.time = target
+      clipSend({ action: 'seek', seconds: target })
+    }
+  }
+}
+
+async function playClipCandidate(candidate) {
+  if (!candidate || !candidate.videoId) {
+    showClipError('Не удалось выбрать видео для этого трека.')
+    return
+  }
+
+  const token = clipLoadToken
+  const clip = state.clip
+  clip.videoId = String(candidate.videoId)
+  clip.title = String(candidate.title || '')
+  clip.author = String(candidate.user || '')
+  clip.status = 'loading'
+  clip.error = ''
+
+  updateClipHeader(state.track)
+  updateClipUi()
+
+  if (!state.clipOpen || document.hidden) return
+
+  const mounted = await mountClipPlayer()
+  if (!mounted || token !== clipLoadToken || !state.clipOpen || document.hidden) return
+
+  clipPlayer.videoId = clip.videoId
+  clipPlayer.time = trackPositionMs() / 1000
+  clipPlayer.duration = 0
+  clipPlayer.playing = trackIsPlaying()
+  clipPlayer.state = -1
+  clipPlayer.lastSeekAt = 0
+
+  clipSend({ action: 'mute' })
+  clipSend({
+    action: 'load',
+    videoId: clip.videoId,
+    start: clipPlayer.time,
+    autoplay: clipPlayer.playing,
+  })
+  if (!clipPlayer.playing) clipSend({ action: 'pause' })
+
+  if (clipPlayer.loadTimer) clearTimeout(clipPlayer.loadTimer)
+  clipPlayer.loadTimer = setTimeout(() => {
+    if (!state.clipOpen || state.clip.status !== 'loading') return
+    if (clipPlayer.videoId !== clip.videoId) return
+    showClipError('YouTube не загрузил видео. Попробуй ещё раз.')
+  }, 20000)
+}
+
+async function activateClipForTrack(track) {
+  if (!track) return
+
+  const token = ++clipLoadToken
+  const clip = state.clip
+  const cached = readCachedClip(track)
+  clip.searched = false
+
+  updateClipHeader(track)
+  ensureClipLyrics(track)
+
+  if (isYouTubeTrack(track) && track.videoId) {
+    const direct = clipCandidateFromTrack(track)
+    const extra = cached
+      ? cached.candidates.filter((candidate) => candidate.videoId !== direct.videoId)
+      : []
+    clip.query = clipQueryForTrack(track)
+    clip.candidates = [direct, ...extra].filter((candidate) => candidate.videoId)
+    clip.index = 0
+    clip.searched = Boolean(cached && cached.searched)
+    await playClipCandidate(direct)
+    return
+  }
+
+  if (cached && cached.videoId) {
+    clip.query = cached.query || clipQueryForTrack(track)
+    clip.candidates = cached.candidates
+    clip.index = cached.index
+    clip.searched = cached.searched
+    await playClipCandidate(clip.candidates[clip.index])
+    return
+  }
+
+  clip.status = 'searching'
+  clip.error = ''
+  clip.videoId = ''
+  clip.title = ''
+  clip.author = ''
+  clip.query = clipQueryForTrack(track)
+  clip.candidates = []
+  clip.index = 0
+  updateClipUi()
+  updateClipHeader(track)
+
+  try {
+    const result = await api.youtubeSearch(clip.query)
+    if (token !== clipLoadToken) return
+    const candidates = clipCandidatesFromResult(result)
+    if (!candidates.length) {
+      const message =
+        (result && result.error) ||
+        'YouTube не нашёл видео по этому треку. Попробуй ещё раз позже.'
+      showClipError(message)
+      return
+    }
+
+    clip.candidates = candidates
+    clip.index = 0
+    clip.searched = true
+    await playClipCandidate(candidates[0])
+  } catch (err) {
+    if (token !== clipLoadToken) return
+    showClipError(errorText(err, 'Не удалось найти видеоклип.'))
+  }
+}
+
+async function tryNextClipCandidate() {
+  if (clipPlayer.fallbackBusy) return true
+  clipPlayer.fallbackBusy = true
+
+  try {
+    const clip = state.clip
+    const trackId = String((state.track && state.track.id) || '')
+    if (clip.index + 1 < clip.candidates.length) {
+      clip.index += 1
+      await playClipCandidate(clip.candidates[clip.index])
+      return true
+    }
+
+    if (!clip.searched && state.track) {
+      const query = clip.query || clipQueryForTrack(state.track)
+      const result = await api.youtubeSearch(query)
+      if (
+        state.clip !== clip ||
+        String((state.track && state.track.id) || '') !== trackId
+      ) {
+        return false
+      }
+      const existing = new Set(clip.candidates.map((candidate) => candidate.videoId))
+      const extra = clipCandidatesFromResult(result).filter(
+        (candidate) => !existing.has(candidate.videoId),
+      )
+      clip.searched = true
+      if (extra.length) {
+        clip.candidates.push(...extra)
+        clip.index = clip.candidates.length - extra.length
+        await playClipCandidate(clip.candidates[clip.index])
+        return true
+      }
+    }
+
+    return false
+  } catch {
+    return false
+  } finally {
+    clipPlayer.fallbackBusy = false
+  }
+}
+
+function showClipError(message) {
+  if (clipPlayer.loadTimer) {
+    clearTimeout(clipPlayer.loadTimer)
+    clipPlayer.loadTimer = 0
+  }
+  state.clip.status = 'error'
+  state.clip.error = String(message || 'Не удалось открыть видеоклип.')
+  clipPlayer.pending = []
+  updateClipUi()
+  updateClipHeader(state.track)
+  updateClipPlayOverlay()
+}
+
+async function onClipEmbedError(code) {
+  const value = String(code)
+  const recoverable =
+    value === '101' || value === '150' || value === '100' || value === '2' || value === '5'
+
+  if (recoverable) {
+    const switched = await tryNextClipCandidate()
+    if (switched) return
+  }
+
+  let message = 'YouTube не смог воспроизвести этот клип.'
+  if (value === '101' || value === '150') {
+    message = 'Это видео запрещено встраивать, а другие результаты не подошли.'
+  } else if (value === '100') {
+    message = 'Видео удалено или доступно только на YouTube.'
+  } else if (value === 'api') {
+    message = 'Не удалось загрузить YouTube-плеер. Проверь подключение к интернету.'
+  } else if (value === '-1') {
+    message = 'YouTube-плеер вернул ошибку.'
+  }
+  showClipError(message)
+}
+
+function updateClipFullscreenButton() {
+  if (!els.clipFullscreen) return
+  const active = Boolean(
+    document.fullscreenElement && els.clipStage.contains(document.fullscreenElement),
+  )
+  els.clipFullscreen.classList.toggle('active', active)
+  const label = active ? 'Выйти из полноэкранного режима' : 'На весь экран'
+  els.clipFullscreen.title = label
+  els.clipFullscreen.setAttribute('aria-label', label)
+}
+
+async function toggleClipFullscreen() {
+  if (!els.clipStage) return
+  if (document.fullscreenElement) {
+    try {
+      await document.exitFullscreen()
+    } catch {}
+    return
+  }
+  try {
+    await els.clipStage.requestFullscreen()
+  } catch {
+    showToast('Не удалось открыть полноэкранный режим')
+  }
+}
+
+function onClipPlayerEvent(data) {
+  if (data.event === 'bridge') return
+
+  if (data.event === 'ready') {
+    clipPlayer.ready = true
+    clipSend({ action: 'mute' })
+    flushClipQueue()
+    syncClipPlayback(true)
+    return
+  }
+
+  if (data.event === 'error') {
+    const errorVideoId = String(data.videoId || '')
+    if (clipPlayer.videoId && errorVideoId && errorVideoId !== clipPlayer.videoId) return
+    onClipEmbedError(data.errorCode)
+    return
+  }
+
+  if (!state.clipOpen || !els.clipFrame) return
+  const eventVideoId = String(data.videoId || '')
+  if (state.clip.videoId && eventVideoId !== String(state.clip.videoId)) return
+
+  if (data.current != null) clipPlayer.time = Math.max(0, Number(data.current) || 0) / 1000
+  if (data.duration != null) clipPlayer.duration = Math.max(0, Number(data.duration) || 0) / 1000
+  if (data.state != null) clipPlayer.state = Number(data.state)
+  if (data.muted != null) clipPlayer.muted = Boolean(data.muted)
+
+  if (data.event === 'time' || data.event === 'state') {
+    const videoState = data.state == null ? -1 : Number(data.state)
+    if (state.clip.status === 'loading' && videoState >= 0) {
+      if (clipPlayer.loadTimer) {
+        clearTimeout(clipPlayer.loadTimer)
+        clipPlayer.loadTimer = 0
+      }
+      state.clip.status = 'ready'
+      updateClipUi()
+      cacheCurrentClip()
+      syncClipPlayback(true)
+    }
+    updateClipSubtitle()
+    updateClipPlayOverlay()
+  }
+}
+
+function onClipMessage(event) {
+  if (!els.clipFrame || event.source !== els.clipFrame.contentWindow) return
+  const data = event.data
+  if (!data || typeof data !== 'object' || data.type !== 'yt:event') return
+  if (ytPlayer.token && data.token !== ytPlayer.token) return
+  onClipPlayerEvent(data)
+}
+
+function prepareClipForTrack(track) {
+  clipLoadToken += 1
+  destroyClipPlayer()
+  state.clip = {
+    trackId: track ? String(track.id) : '',
+    status: 'idle',
+    videoId: '',
+    title: '',
+    author: '',
+    query: '',
+    candidates: [],
+    index: 0,
+    error: '',
+    searched: false,
+  }
+  if (els.clipBtn) els.clipBtn.disabled = !track
+  lastClipLyric = ''
+  if (els.clipSubtitle) els.clipSubtitle.hidden = true
+
+  if (!track) {
+    if (state.clipOpen) closeClip()
+    updateClipHeader(null)
+    return
+  }
+
+  updateClipHeader(track)
+  if (state.clipOpen) activateClipForTrack(track)
+}
+
+function openClip() {
+  if (!state.track) {
+    showToast('Включи трек, чтобы открыть клип')
+    return
+  }
+  if (state.clipOpen) return
+
+  if (state.lyricsOpen) closeLyrics()
+
+  state.clipOpen = true
+  state.clipReturnScroll = els.main.scrollTop
+  els.main.scrollTop = 0
+  els.main.classList.add('clip-open')
+  els.clipView.hidden = false
+  setClipButtonState(true)
+  updateClipHeader(state.track)
+  ensureClipLyrics(state.track)
+  updateClipUi()
+  updateClipSubtitle(true)
+
+  const candidate = currentClipCandidate()
+  if (state.clip.trackId === String(state.track.id) && candidate) {
+    playClipCandidate(candidate)
+  } else {
+    activateClipForTrack(state.track)
+  }
+}
+
+function closeClip() {
+  if (!state.clipOpen) return false
+
+  if (
+    document.fullscreenElement &&
+    els.clipStage &&
+    els.clipStage.contains(document.fullscreenElement)
+  ) {
+    document.exitFullscreen().catch(() => {})
+  }
+
+  state.clipOpen = false
+  state.clipReturnView = ''
+  clipLoadToken += 1
+  destroyClipPlayer()
+  els.clipView.hidden = true
+  els.main.classList.remove('clip-open')
+  setClipButtonState(false)
+  els.main.scrollTop = state.clipReturnScroll || 0
+  if (els.clipSubtitle) {
+    els.clipSubtitle.hidden = true
+    els.clipSubtitle.textContent = ''
+  }
+  lastClipLyric = ''
+  return true
+}
+
+function retryClip() {
+  const track = state.track
+  if (!track) return
+  clearCachedClip(track)
+  state.clip.status = 'idle'
+  state.clip.error = ''
+  activateClipForTrack(track)
+}
+
+function resumeClipPlayer() {
+  if (!state.clipOpen || document.hidden || state.clip.status === 'error') return
+  const candidate = currentClipCandidate()
+  if (candidate) playClipCandidate(candidate)
+}
+
 async function startTrack(track) {
   ++playToken
   state.track = track
@@ -6069,12 +7383,14 @@ async function startTrack(track) {
   state.playing = false
   els.likeBtn.disabled = false
   els.lyricsBtn.disabled = false
+  els.clipBtn.disabled = false
 
   rememberTrack(track)
   renderNowPlaying(track)
   updateAdaptiveAccent(track)
   applyAppearance()
   prepareLyricsForTrack(track)
+  prepareClipForTrack(track)
   buildWave(track)
   markRows()
   syncLikeStatus(track)
@@ -6087,6 +7403,7 @@ async function startTrack(track) {
   if (isYouTubeTrack(track)) {
     streamSession = null
     clearStreamWatchdog()
+    syncEqualizerAudio()
     await startYouTubeTrack(track)
     return
   }
@@ -6126,6 +7443,9 @@ function renderNowPlaying(track) {
     els.coverImg.removeAttribute('src')
     if (els.coverPlaceholder) els.coverPlaceholder.style.display = ''
   }
+
+  updateMediaSessionMetadata(track)
+  updateMediaSessionPlaybackState(false)
 }
 
 function togglePlay() {
@@ -6210,6 +7530,8 @@ function seekTo(ms) {
     setProgress(target, true)
     syncRpc()
     syncLyricsTime(target)
+    updateMediaSessionPosition(true)
+    if (state.clipOpen) syncClipPlayback(true)
     return
   }
 
@@ -6221,6 +7543,8 @@ function seekTo(ms) {
   setProgress(target, true)
   syncRpc()
   syncLyricsTime(target)
+  updateMediaSessionPosition(true)
+  if (state.clipOpen) syncClipPlayback(true)
 }
 
 /* ---------------------------------------------------------------- лирика */
@@ -6696,6 +8020,7 @@ function applyLyricsData(track, data, options = {}) {
   }
 
   if (state.lyricsOpen) renderLyricsState()
+  if (state.clipOpen) updateClipSubtitle(true)
   return true
 }
 
@@ -6730,6 +8055,7 @@ async function loadLyrics(track, options = {}) {
   lyricsLineEls = []
   els.lyricsScroll.scrollTop = 0
   if (state.lyricsOpen) renderLyricsState()
+  if (state.clipOpen) updateClipSubtitle(true)
 
   try {
     const manual = readManualLyrics(id)
@@ -6768,6 +8094,7 @@ async function loadLyrics(track, options = {}) {
     state.lyrics.status = 'error'
     state.lyrics.error = errorText(err, 'Не удалось загрузить текст')
     if (state.lyricsOpen) renderLyricsState()
+    if (state.clipOpen) updateClipSubtitle(true)
   }
 }
 
@@ -6865,6 +8192,7 @@ function openLyrics() {
     showToast('Включи трек, чтобы открыть текст')
     return
   }
+  if (state.clipOpen) closeClip()
   if (state.lyricsOpen) {
     closeLyrics()
     return
@@ -6894,6 +8222,7 @@ function openLyrics() {
 }
 
 function closeLyrics() {
+  if (state.clipOpen) closeClip()
   if (!state.lyricsOpen) return false
 
   closeLyricsEditor()
@@ -7019,6 +8348,44 @@ function wireLyrics() {
       syncLyricsTime(trackPositionMs(), true, false)
     }
   })
+}
+
+function wireClip() {
+  if (!els.clipBtn) return
+
+  els.clipBtn.addEventListener('click', () => {
+    if (state.clipOpen) {
+      const returnView = state.clipReturnView
+      closeClip()
+      if (returnView === 'lyrics') openLyrics()
+    } else {
+      if (state.lyricsOpen) {
+        state.clipReturnView = 'lyrics'
+        closeLyrics()
+      }
+      openClip()
+    }
+    els.clipBtn.blur()
+  })
+
+  els.clipClose.addEventListener('click', () => {
+    closeClip()
+    els.clipClose.blur()
+  })
+
+  els.clipRetry.addEventListener('click', () => {
+    retryClip()
+    els.clipRetry.blur()
+  })
+
+  els.clipHit.addEventListener('click', () => {
+    if (!state.track) return
+    togglePlay()
+    els.clipHit.blur()
+  })
+
+  els.clipFullscreen.addEventListener('click', toggleClipFullscreen)
+  document.addEventListener('fullscreenchange', updateClipFullscreenButton)
 }
 
 /* ------------------------------------------------------------------- rpc */
@@ -7799,6 +9166,8 @@ function wireAudio() {
     if (isYouTubeTrack(state.track)) return
     setPlayingState(true)
     if (customizer.visualizer !== 'off') primeVisualizer()
+    syncEqualizerAudio()
+    updateMediaSessionPosition(true)
   })
 
   audio.addEventListener('pause', () => {
@@ -7810,6 +9179,19 @@ function wireAudio() {
   audio.addEventListener('playing', () => {
     clearStreamWatchdog()
     if (streamSession) streamSession.recovering = false
+    if (state.clipOpen) syncClipPlayback(true)
+  })
+
+  audio.addEventListener('waiting', () => {
+    if (!state.clipOpen || !clipPlayer.ready) return
+    if (clipPlayer.playing) {
+      clipPlayer.playing = false
+      clipSend({ action: 'pause' })
+    }
+  })
+
+  audio.addEventListener('seeked', () => {
+    if (state.clipOpen) syncClipPlayback(true)
   })
 
   audio.addEventListener('error', () => {
@@ -7824,11 +9206,15 @@ function wireAudio() {
     const ms = audio.currentTime * 1000
     setProgress(ms)
     if (state.lyricsOpen) syncLyricsTime(ms)
+    updateMediaSessionPosition()
   })
 
   document.addEventListener('visibilitychange', () => {
     syncVisualizerLoop()
     updateVizStatus()
+    if (!state.clipOpen) return
+    if (document.hidden) destroyClipPlayer()
+    else resumeClipPlayer()
   })
 
   audio.addEventListener('loadedmetadata', () => {
@@ -7844,6 +9230,8 @@ function wireAudio() {
         audio.currentTime = ratio * (audio.duration || 0)
       } catch {}
     }
+    syncEqualizerAudio()
+    updateMediaSessionPosition(true)
   })
 
   audio.addEventListener('ended', () => {
@@ -7860,6 +9248,7 @@ function wireAudio() {
   })
 
   window.addEventListener('message', onYouTubeMessage)
+  window.addEventListener('message', onClipMessage)
 }
 
 function wireControls() {
@@ -7990,6 +9379,13 @@ function wireControls() {
     }
     if (!els.accountView.hidden) return
 
+    if (event.key === 'Escape' && state.clipOpen) {
+      if (document.fullscreenElement) return
+      event.preventDefault()
+      closeClip()
+      return
+    }
+
     if (event.key === 'Escape' && state.lyricsOpen && !els.lyricsEditor.hidden) {
       event.preventDefault()
       closeLyricsEditor()
@@ -7999,6 +9395,12 @@ function wireControls() {
     if (event.key === 'Escape' && state.lyricsOpen) {
       event.preventDefault()
       closeLyrics()
+      return
+    }
+
+    if (event.key === 'Escape' && els.eqPopover && !els.eqPopover.hidden) {
+      event.preventDefault()
+      setEqPopoverOpen(false)
       return
     }
 
@@ -8125,7 +9527,10 @@ function init() {
   buildVizBars()
   wireAudio()
   wireControls()
+  wireEqualizer()
+  setupMediaSession()
   wireLyrics()
+  wireClip()
   wireCustomizer()
   wireSettings()
   wireUpdates()

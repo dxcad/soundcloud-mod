@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld('scApi', {
   rpcReconnect: () => ipcRenderer.invoke('rpc:reconnect'),
   onRpcState: (cb) => ipcRenderer.on('rpc:state', (_event, state) => cb(state)),
 
+  onMediaKey: (cb) => {
+    const listener = (_event, action) => cb(action)
+    ipcRenderer.on('media:key', listener)
+    return () => ipcRenderer.removeListener('media:key', listener)
+  },
+
   settingsGet: () => ipcRenderer.invoke('settings:get'),
   settingsSet: (payload) => ipcRenderer.invoke('settings:set', payload),
   settingsReset: () => ipcRenderer.invoke('settings:reset'),

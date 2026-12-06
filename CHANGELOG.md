@@ -1,5 +1,73 @@
 # Changelog
 
+## 1.6.7 — 6 декабря 2026
+
+### Русский
+
+#### Видеоклипы
+
+- Кнопка «Клип» рядом с «Текст» открывает экран видеоклипа для текущего трека.
+- Клип ищется на YouTube по исполнителю и названию; для YouTube-треков используется их собственный `videoId` без повторного поиска.
+- Найденное видео кэшируется по треку, поэтому повторное открытие происходит мгновенно.
+- Если видео запрещено встраивать (ошибки 101/150), приложение автоматически пробует следующие результаты поиска.
+- Видео воспроизводится без звука и синхронизируется с основным плеером: play/pause, перемотка и позиция.
+- Размытая обложка на фоне, кнопка полноэкранного режима и текущая строка караоке поверх видео.
+- При закрытии экрана или сворачивании окна iframe полностью удаляется из DOM и не расходует ресурсы.
+
+### English
+
+#### Music videos
+
+- A “Clip” button next to “Lyrics” opens the video screen for the current track.
+- The video is searched on YouTube by artist and title; YouTube tracks reuse their own `videoId` without another search.
+- The found video is cached per track, so reopening it is instant.
+- If embedding is blocked (errors 101/150), the app automatically tries the next search results.
+- The video is muted and stays in sync with the main player: play/pause, seeking and position.
+- Blurred artwork backdrop, a fullscreen button and the current karaoke line over the video.
+- Closing the screen or minimizing the window removes the iframe from the DOM completely, so it uses no resources.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.7.exe` · `SoundCloud Mod-Portable-1.6.7.exe`
+
+## 1.6.6 — 6 декабря 2026
+
+### Русский
+
+#### Эквалайзер
+
+- 10-полосный эквалайзер: 32, 64, 125, 250, 500 Гц, 1, 2, 4, 8 и 16 кГц, диапазон ±12 дБ.
+- Кнопка со слайдерами рядом с громкостью открывает компактную панель с включением, ползунками и сбросом.
+- Пресеты «Обычный», «Bass Boost», «Phonk / Hardstyle», «Вокал / Подкаст» и «Ночной режим».
+- Включение, выбранный пресет и положение ползунков сохраняются между запусками.
+- Эквалайзер встроен в существующий Web Audio-граф один раз на страницу и не создаёт повторный `MediaElementSource`.
+- Для YouTube, потоков без CORS и недоступного Web Audio эквалайзер автоматически уходит в обход, не прерывая воспроизведение.
+
+#### Системные медиафункции
+
+- Windows Media Session показывает название трека, исполнителя, альбом `SoundCloud Mod` и обложку в системном оверлее.
+- Кнопки play/pause, предыдущий/следующий трек и перемотка работают из оверлея и с клавиатуры.
+- Глобальные клавиши `MediaPlayPause`, `MediaNextTrack` и `MediaPreviousTrack` зарегистрированы в Electron и освобождаются при выходе.
+- Состояние и позиция воспроизведения синхронизируются с системой, включая SoundCloud и YouTube.
+
+### English
+
+#### Equalizer
+
+- 10-band equalizer: 32, 64, 125, 250, 500 Hz, 1, 2, 4, 8 and 16 kHz with a ±12 dB range.
+- A sliders button next to the volume control opens a compact panel with an on/off switch, sliders and reset.
+- Presets: Flat, Bass Boost, Phonk / Hardstyle, Vocal / Podcast and Night.
+- Enabled state, selected preset and slider positions persist across launches.
+- The equalizer is inserted into the existing Web Audio graph once per page and never creates a second `MediaElementSource`.
+- YouTube, non-CORS streams and unavailable Web Audio fall back to bypass without interrupting playback.
+
+#### System media integration
+
+- Windows Media Session shows the track title, artist, `SoundCloud Mod` album and artwork in the system overlay.
+- Play/pause, previous/next track and seeking work from the overlay and the keyboard.
+- Global `MediaPlayPause`, `MediaNextTrack` and `MediaPreviousTrack` shortcuts are registered in Electron and released on quit.
+- Playback state and position stay in sync with the system for both SoundCloud and YouTube.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.6.exe` · `SoundCloud Mod-Portable-1.6.6.exe`
+
 ## 1.6.5 — 5 декабря 2026
 
 ### Русский
