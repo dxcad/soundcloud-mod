@@ -204,10 +204,12 @@ const MEDIA_SHORTCUTS = [
 const PROFILE_CACHE_TTL = 5 * 60 * 1000
 const PLAYLIST_CACHE_TTL = 5 * 60 * 1000
 const LYRICS_RESULT_TTL = 10 * 60 * 1000
+const COMMENTS_CACHE_TTL = 2 * 60 * 1000
 
 const profileCache = new Map()
 const playlistCache = new Map()
 const lyricsResultCache = new Map()
+const commentsCache = new Map()
 
 function cachedValue(store, key) {
   const entry = store.get(key)
@@ -233,6 +235,17 @@ function storeCached(store, key, value, ttl, limit = 120) {
 
 function clearProfileCache() {
   profileCache.clear()
+}
+
+function clearCommentsCache(trackId = null) {
+  if (trackId == null) {
+    commentsCache.clear()
+    return
+  }
+  const prefix = String(trackId) + ':'
+  for (const key of commentsCache.keys()) {
+    if (key.startsWith(prefix)) commentsCache.delete(key)
+  }
 }
 
 /* ------------------------------------------------------------------ config */
@@ -2270,7 +2283,12 @@ function closeWriteWindow() {
 }
 
 async function writeRequestInBrowser(method, url, token, options = {}) {
-  const target = await getWriteWindow(options)
+  const { full, body, contentType = 'application/json' } = options
+  const target = await getWriteWindow({ full })
+  const sendsBody = method === 'PUT' || method === 'POST'
+  const payload = sendsBody
+    ? JSON.stringify(body == null ? '{}' : String(body))
+    : 'undefined'
 
   const script = `(async () => {
     try {
@@ -2279,13 +2297,13 @@ async function writeRequestInBrowser(method, url, token, options = {}) {
         credentials: 'include',
         headers: {
           Authorization: 'OAuth ' + ${JSON.stringify(token)},
-          'Content-Type': 'application/json',
+          'Content-Type': ${JSON.stringify(contentType)},
         },
-        body: ${method === 'PUT' || method === 'POST' ? "'{}'" : 'undefined'},
+        body: ${payload},
       })
       let text = ''
       try { text = await res.text() } catch {}
-      return { ok: res.ok, status: res.status, body: String(text || '').slice(0, 300) }
+      return { ok: res.ok, status: res.status, body: String(text || '').slice(0, 4000) }
     } catch (err) {
       return { ok: false, status: 0, error: String((err && err.message) || err) }
     }
@@ -2409,6 +2427,158 @@ async function likeApplied(trackId, liked) {
     } catch {}
   }
   return false
+}
+
+/* ------------------------------------------------------ комментарии трека */
+
+function mapComment(item) {
+  if (!item || !item.id) return null
+  const rawUser = item.user && typeof item.user === 'object' ? item.user : null
+  const user = mapUser(rawUser) || {}
+  return {
+    id: item.id,
+    body: String(item.body || ''),
+    timestamp: Math.max(0, Number(item.timestamp) || 0),
+    createdAt: item.created_at || '',
+    trackId: Number(item.track_id) || 0,
+    user: {
+      id: Number(user.id || item.user_id) || 0,
+      username: String(user.username || (rawUser && rawUser.username) || ''),
+      name: String(user.name || ''),
+      permalink: String(user.permalink || ''),
+      avatar: String(user.avatar || ''),
+    },
+  }
+}
+
+async function getTrackComments(trackId, offset = 0, limit = 50) {
+  const id = Number(trackId)
+  if (!id) throw new Error('Не выбран трек')
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100)
+  const safeOffset = Math.max(Number(offset) || 0, 0)
+  const cacheKey = `${id}:${safeOffset}:${safeLimit}`
+  const cached = cachedValue(commentsCache, cacheKey)
+  if (cached) return cached
+
+  // threaded=0 обязателен: без него API отвечает 400.
+  const data = await apiGet(
+    `/tracks/${id}/comments?threaded=0&filter_replies=0&limit=${safeLimit}&offset=${safeOffset}`,
+  )
+  const collection = Array.isArray(data.collection) ? data.collection : []
+  const comments = collection
+    .map((item) => mapComment(item && item.comment ? item.comment : item))
+    .filter(Boolean)
+
+  const result = {
+    trackId: id,
+    comments,
+    offset: safeOffset,
+    next: Boolean(data.next_href),
+    total: Number(data.total_count) || 0,
+  }
+  return storeCached(commentsCache, cacheKey, result, COMMENTS_CACHE_TTL, 80)
+}
+
+async function postTrackComment(trackId, body, timestamp) {
+  const id = Number(trackId)
+  const text = String(body || '').trim()
+  if (!id) throw new Error('Не выбран трек')
+  if (!text) throw new Error('Комментарий пустой')
+  if (text.length > 5000) throw new Error('Комментарий слишком длинный')
+  if (!accountToken()) throw new Error('Войди в SoundCloud, чтобы оставлять комментарии')
+
+  const token = accountToken()
+  const cid = await getClientId()
+  const hasTimestamp =
+    timestamp != null && Number.isFinite(Number(timestamp)) && Number(timestamp) >= 0
+  const ts = hasTimestamp ? Math.floor(Number(timestamp)) : null
+
+  const payload = { comment: { body: text } }
+  if (ts != null) payload.comment.timestamp = ts
+  const json = JSON.stringify(payload)
+  const url = `${API}/tracks/${id}/comments?client_id=${encodeURIComponent(cid)}`
+
+  let result = null
+  let lastStatus = 0
+  let lastBody = ''
+
+  const attempt = async (options) => {
+    try {
+      const response = await writeRequestInBrowser('POST', url, token, options)
+      lastStatus = (response && response.status) || 0
+      lastBody = (response && (response.body || response.error)) || ''
+      return response
+    } catch (err) {
+      lastBody = (err && err.message) || String(err)
+      return null
+    }
+  }
+
+  result = await attempt({ body: json, contentType: 'application/json' })
+  if (result && !result.ok && result.status === 403) {
+    // DataDome иногда пропускает только полноценную страницу SoundCloud.
+    closeWriteWindow()
+    result = await attempt({
+      full: true,
+      body: json,
+      contentType: 'application/json',
+    })
+  }
+
+  if (!result || !result.ok) {
+    // Часть сессий принимает только form-urlencoded.
+    const form = new URLSearchParams({ 'comment[body]': text })
+    if (ts != null) form.set('comment[timestamp]', String(ts))
+    const formResult = await attempt({
+      body: form.toString(),
+      contentType: 'application/x-www-form-urlencoded',
+    })
+    if (formResult && formResult.ok) result = formResult
+  }
+
+  if (result && result.ok) {
+    let comment = null
+    try {
+      const parsed = JSON.parse(result.body || '{}')
+      comment = mapComment(parsed.comment || parsed)
+    } catch {}
+
+    clearCommentsCache(id)
+
+    if (!comment) {
+      comment = {
+        id: Date.now(),
+        body: text,
+        timestamp: ts || 0,
+        createdAt: new Date().toISOString(),
+        trackId: id,
+        localOnly: true,
+        user: {
+          id: Number(config.account && config.account.id) || 0,
+          username: String((config.account && config.account.username) || ''),
+          name: String((config.account && config.account.name) || ''),
+          permalink: String((config.account && config.account.permalink) || ''),
+          avatar: String((config.account && config.account.avatar) || ''),
+        },
+      }
+    }
+    return { ok: true, comment }
+  }
+
+  if (lastStatus === 401 || lastStatus === 403) {
+    throw new Error('SoundCloud отклонил запрос — проверь вход в аккаунт')
+  }
+  if (lastStatus === 422) {
+    throw new Error('SoundCloud не принял комментарий — возможно, они отключены')
+  }
+  if (lastStatus === 404) {
+    throw new Error('Трек не найден или комментарии недоступны')
+  }
+  throw new Error(
+    'Не удалось отправить комментарий' +
+      (lastBody ? ': ' + String(lastBody).replace(/\s+/g, ' ').slice(0, 120) : ''),
+  )
 }
 
 /* --------------------------------------------------- лайки плейлистов */
@@ -4805,6 +4975,14 @@ ipcMain.handle('sc:like:set', async (_event, options = {}) => {
   const id = Number(options.trackId)
   if (!id) throw new Error('Не выбран трек')
   return setLike(id, Boolean(options.liked))
+})
+
+ipcMain.handle('sc:comments:get', async (_event, options = {}) => {
+  return getTrackComments(options.trackId, options.offset, options.limit)
+})
+
+ipcMain.handle('sc:comments:post', async (_event, options = {}) => {
+  return postTrackComment(options.trackId, options.body, options.timestamp)
 })
 
 ipcMain.handle('sc:account:likes', async (_event, options = {}) => {

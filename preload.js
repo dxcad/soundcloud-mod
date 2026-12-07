@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('scApi', {
   accountLikes: (options) => ipcRenderer.invoke('sc:account:likes', options),
   likeStatus: (trackId) => ipcRenderer.invoke('sc:like:status', trackId),
   likeSet: (options) => ipcRenderer.invoke('sc:like:set', options),
+  commentsGet: (options) => ipcRenderer.invoke('sc:comments:get', options),
+  commentsPost: (options) => ipcRenderer.invoke('sc:comments:post', options),
   playlistLikeStatus: (options) => ipcRenderer.invoke('sc:playlist:like-status', options),
   playlistLikeSet: (options) => ipcRenderer.invoke('sc:playlist:like-set', options),
   wave: (options) => ipcRenderer.invoke('sc:wave', options),

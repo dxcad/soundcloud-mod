@@ -116,6 +116,24 @@ const els = {
   clipSyncBadge: $('#clipSyncBadge'),
   clipFrame: null,
 
+  commentsBtn: $('#commentsBtn'),
+  commentsCount: $('#commentsCount'),
+  commentsPanel: $('#commentsPanel'),
+  commentsTrackTitle: $('#commentsTrackTitle'),
+  commentsTotal: $('#commentsTotal'),
+  commentsClose: $('#commentsClose'),
+  commentsSort: $('#commentsSort'),
+  commentsList: $('#commentsList'),
+  commentsState: $('#commentsState'),
+  commentsMore: $('#commentsMore'),
+  commentsForm: $('#commentsForm'),
+  commentsInput: $('#commentsInput'),
+  commentsSend: $('#commentsSend'),
+  commentsTsChip: $('#commentsTsChip'),
+  commentsTsValue: $('#commentsTsValue'),
+  commentsAuthHint: $('#commentsAuthHint'),
+  player: $('.player'),
+
   toast: $('#toast'),
   updateCard: $('#updateCard'),
   updateTitle: $('#updateTitle'),
@@ -560,6 +578,18 @@ const state = {
     offset: 0,
     active: -1,
   },
+  commentsOpen: false,
+  comments: {
+    trackId: '',
+    status: 'idle',
+    items: [],
+    next: false,
+    loadingMore: false,
+    posting: false,
+    error: '',
+    sort: 'new',
+    tsAttached: true,
+  },
 }
 
 let hls = null
@@ -569,6 +599,8 @@ let lyricsToken = 0
 let searchToken = 0
 let lyricsLineEls = []
 const lyricsCache = new Map()
+let commentsToken = 0
+const commentsCache = new Map()
 let lyricsLocalCache = null
 let manualLyricsStore = null
 let appearance = null
@@ -684,6 +716,45 @@ function fmtTime(ms) {
   const hours = Math.floor(total / 3600)
   const pad = (n) => String(n).padStart(2, '0')
   return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`
+}
+
+function timeAgo(value) {
+  const date = new Date(value)
+  if (!value || Number.isNaN(date.getTime())) return ''
+  const diff = Math.max(0, Date.now() - date.getTime())
+  const minutes = Math.floor(diff / 60000)
+  if (minutes < 1) return 'только что'
+  if (minutes < 60) {
+    return `${minutes} ${plural(minutes, 'минуту', 'минуты', 'минут')} назад`
+  }
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} ${plural(hours, 'час', 'часа', 'часов')} назад`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return 'вчера'
+  if (days < 7) return `${days} ${plural(days, 'день', 'дня', 'дней')} назад`
+  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })
+}
+
+const COMMENT_TIME_RE = /(?<!\d)(\d{1,2}:\d{2}(?::\d{2})?)(?!\d)/g
+
+function commentTimeToMs(value) {
+  const parts = String(value || '')
+    .split(':')
+    .map((part) => Number(part))
+  if (!parts.length || parts.some((part) => !Number.isFinite(part) || part < 0)) return 0
+  if (parts.length === 2) return (parts[0] * 60 + parts[1]) * 1000
+  if (parts.length === 3) return (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000
+  return 0
+}
+
+function renderCommentBody(text) {
+  return esc(text)
+    .replace(COMMENT_TIME_RE, (match) => {
+      const ms = commentTimeToMs(match)
+      if (!ms) return match
+      return `<button type="button" class="comment-ts" data-ms="${ms}">${match}</button>`
+    })
+    .replace(/\n/g, '<br>')
 }
 
 const COUNT_FORMAT = new Intl.NumberFormat('ru-RU')
@@ -1997,6 +2068,7 @@ function renderAccountChip() {
   els.accountAvatar.querySelectorAll('img').forEach((img) => {
     img.addEventListener('error', () => img.remove())
   })
+  updateCommentsAuth()
 }
 
 function openAccount() {
@@ -7310,6 +7382,7 @@ function openClip() {
   if (state.clipOpen) return
 
   if (state.lyricsOpen) closeLyrics()
+  if (state.commentsOpen) closeComments()
 
   state.clipOpen = true
   state.clipReturnScroll = els.main.scrollTop
@@ -7391,6 +7464,7 @@ async function startTrack(track) {
   applyAppearance()
   prepareLyricsForTrack(track)
   prepareClipForTrack(track)
+  prepareCommentsForTrack(track)
   buildWave(track)
   markRows()
   syncLikeStatus(track)
@@ -8193,6 +8267,7 @@ function openLyrics() {
     return
   }
   if (state.clipOpen) closeClip()
+  if (state.commentsOpen) closeComments()
   if (state.lyricsOpen) {
     closeLyrics()
     return
@@ -8386,6 +8461,560 @@ function wireClip() {
 
   els.clipFullscreen.addEventListener('click', toggleClipFullscreen)
   document.addEventListener('fullscreenchange', updateClipFullscreenButton)
+}
+
+/* --------------------------------------------------------------- комментарии */
+
+const COMMENTS_UI_CACHE_TTL = 5 * 60 * 1000
+
+function commentsAvailable(track = state.track) {
+  return Boolean(track && !isYouTubeTrack(track) && Number(track.id))
+}
+
+function setCommentsButtonState(open) {
+  if (!els.commentsBtn) return
+  els.commentsBtn.classList.toggle('active', Boolean(open))
+  els.commentsBtn.setAttribute('aria-pressed', open ? 'true' : 'false')
+  els.commentsBtn.title = open ? 'Закрыть комментарии' : 'Комментарии к треку'
+}
+
+function updateCommentsCount(track = state.track) {
+  if (!els.commentsCount) return
+  const count = Math.max(0, Number(track && track.comments) || 0)
+  els.commentsCount.textContent = fmtCompact(count)
+  if (els.commentsBtn) {
+    const available = commentsAvailable(track)
+    els.commentsBtn.disabled = !available
+    els.commentsBtn.title = available
+      ? `Комментарии${count ? ' · ' + fmtCount(count) : ''}`
+      : 'Комментарии доступны для треков SoundCloud'
+  }
+}
+
+function updateCommentsHeader(track = state.track) {
+  if (!els.commentsTrackTitle) return
+  els.commentsTrackTitle.textContent = track ? track.title || 'Без названия' : ''
+  const count = Math.max(0, Number(track && track.comments) || 0)
+  els.commentsTotal.textContent = count
+    ? `${fmtCount(count)} ${plural(count, 'комментарий', 'комментария', 'комментариев')}`
+    : ''
+}
+
+function updateCommentsAuth() {
+  if (!els.commentsAuthHint) return
+  const authed = Boolean(state.account && state.account.authenticated)
+  els.commentsAuthHint.hidden = authed
+  if (els.commentsInput) {
+    els.commentsInput.placeholder = 'Написать комментарий…'
+  }
+}
+
+function updateCommentsTimeChip() {
+  if (!els.commentsTsValue) return
+  els.commentsTsValue.textContent = fmtTime(state.track ? trackPositionMs() : 0)
+}
+
+function layoutCommentsPanel() {
+  if (!els.commentsPanel || els.commentsPanel.hidden) return
+  const topbar = document.querySelector('.topbar')
+  if (!topbar) return
+  const top = Math.max(0, topbar.getBoundingClientRect().bottom)
+  const bottom = els.player
+    ? Math.max(0, window.innerHeight - els.player.getBoundingClientRect().top)
+    : 0
+  els.commentsPanel.style.top = top + 'px'
+  els.commentsPanel.style.bottom = bottom + 'px'
+}
+
+function cachedComments(trackId) {
+  const key = String(trackId)
+  const entry = commentsCache.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.at > COMMENTS_UI_CACHE_TTL) {
+    commentsCache.delete(key)
+    return null
+  }
+  return entry
+}
+
+function prepareCommentsForTrack(track) {
+  const trackId = track ? String(track.id) : ''
+  const changed = state.comments.trackId !== trackId
+
+  if (changed) {
+    commentsToken += 1
+    state.comments = {
+      trackId,
+      status: 'idle',
+      items: [],
+      next: false,
+      loadingMore: false,
+      posting: false,
+      error: '',
+      sort: state.comments.sort,
+      tsAttached: state.comments.tsAttached,
+    }
+    if (els.commentsList) els.commentsList.innerHTML = ''
+    if (els.commentsState) {
+      els.commentsState.hidden = true
+      els.commentsState.innerHTML = ''
+    }
+    if (els.commentsMore) els.commentsMore.hidden = true
+  }
+
+  updateCommentsCount(track)
+  updateCommentsHeader(track)
+  updateCommentsAuth()
+
+  if (state.commentsOpen) {
+    if (!commentsAvailable(track)) closeComments()
+    else if (changed) loadComments({ force: true })
+  }
+}
+
+async function loadComments({ force = false } = {}) {
+  const track = state.track
+  if (!commentsAvailable(track)) return
+
+  const trackId = String(track.id)
+  const token = ++commentsToken
+
+  if (!force) {
+    const cached = cachedComments(trackId)
+    if (cached && cached.items.length) {
+      state.comments.items = cached.items.slice()
+      state.comments.next = Boolean(cached.next)
+      state.comments.status = 'ready'
+      state.comments.error = ''
+      renderComments()
+      return
+    }
+  }
+
+  state.comments.status = 'loading'
+  state.comments.error = ''
+  state.comments.loadingMore = false
+  renderComments()
+
+  try {
+    const result = await api.commentsGet({ trackId, offset: 0, limit: 50 })
+    if (token !== commentsToken || state.comments.trackId !== trackId) return
+
+    const items = Array.isArray(result.comments) ? result.comments : []
+    state.comments.items = items
+    state.comments.next = Boolean(result.next)
+    state.comments.status = 'ready'
+    state.comments.error = ''
+    commentsCache.set(trackId, {
+      at: Date.now(),
+      items: items.slice(),
+      next: state.comments.next,
+    })
+    renderComments()
+  } catch (err) {
+    if (token !== commentsToken || state.comments.trackId !== trackId) return
+    state.comments.status = 'error'
+    state.comments.error = errorText(err, 'Не удалось загрузить комментарии')
+    renderComments()
+  }
+}
+
+async function loadMoreComments() {
+  const comments = state.comments
+  if (!comments.next || comments.loadingMore || comments.status !== 'ready') return
+  if (!commentsAvailable()) return
+
+  const trackId = String(state.track.id)
+  const token = commentsToken
+  comments.loadingMore = true
+  if (els.commentsMore) els.commentsMore.hidden = false
+
+  try {
+    const result = await api.commentsGet({
+      trackId,
+      offset: comments.items.length,
+      limit: 50,
+    })
+    if (token !== commentsToken || comments.trackId !== trackId) return
+
+    const seen = new Set(comments.items.map((item) => String(item.id)))
+    const fresh = (Array.isArray(result.comments) ? result.comments : []).filter(
+      (item) => item && !seen.has(String(item.id)),
+    )
+    comments.items = comments.items.concat(fresh)
+    comments.next = Boolean(result.next)
+
+    const cached = commentsCache.get(trackId)
+    if (cached) {
+      cached.items = comments.items.slice()
+      cached.next = comments.next
+      cached.at = Date.now()
+    }
+    renderComments({ keepScroll: true })
+  } catch (err) {
+    if (token === commentsToken) {
+      showToast(errorText(err, 'Не удалось загрузить ещё комментарии'))
+    }
+  } finally {
+    if (token === commentsToken) {
+      comments.loadingMore = false
+      if (els.commentsMore) els.commentsMore.hidden = true
+    }
+  }
+}
+
+function commentHtml(comment) {
+  const user = comment.user || {}
+  const username = user.username || 'Слушатель'
+  const initial = username.slice(0, 1).toUpperCase()
+  const avatar = user.avatar
+    ? `<img src="${esc(user.avatar)}" alt="" data-initial="${esc(initial)}" loading="lazy" decoding="async" />`
+    : `<span>${esc(initial)}</span>`
+  const author = user.id
+    ? `<button type="button" class="comment-author" data-user="${esc(user.id)}">${esc(username)}</button>`
+    : `<b class="comment-author">${esc(username)}</b>`
+  const avatarTag = user.id
+    ? `<button type="button" class="comment-avatar" data-user="${esc(user.id)}" title="Открыть профиль ${esc(username)}">${avatar}</button>`
+    : `<span class="comment-avatar">${avatar}</span>`
+  const timestamp =
+    Number(comment.timestamp) > 0
+      ? `<button type="button" class="comment-ts comment-ts-badge" data-ms="${Number(comment.timestamp)}" title="Перемотать на ${fmtTime(comment.timestamp)}">${fmtTime(comment.timestamp)}</button>`
+      : ''
+  const created = timeAgo(comment.createdAt)
+
+  return `<article class="comment" data-id="${esc(comment.id)}">
+    ${avatarTag}
+    <div class="comment-bubble">
+      <header class="comment-head">
+        ${author}
+        ${created ? `<time class="comment-date">${esc(created)}</time>` : ''}
+      </header>
+      <div class="comment-text">${timestamp}${renderCommentBody(comment.body)}</div>
+    </div>
+  </article>`
+}
+
+function bindCommentAvatars() {
+  if (!els.commentsList) return
+  els.commentsList.querySelectorAll('.comment-avatar img').forEach((img) => {
+    img.addEventListener(
+      'error',
+      () => {
+        const parent = img.parentElement
+        if (!parent) return
+        const initial = img.dataset.initial || '?'
+        img.remove()
+        const fallback = document.createElement('span')
+        fallback.textContent = initial
+        parent.appendChild(fallback)
+      },
+      { once: true },
+    )
+  })
+}
+
+function renderCommentsState(kind, message) {
+  if (!els.commentsState) return
+  els.commentsState.hidden = false
+  els.commentsState.className = 'comments-state ' + kind
+  if (kind === 'loading') {
+    els.commentsState.innerHTML =
+      '<span class="lyrics-spinner" aria-hidden="true"></span><p>' + esc(message) + '</p>'
+  } else if (kind === 'error') {
+    els.commentsState.innerHTML =
+      '<p>' +
+      esc(message) +
+      '</p><button type="button" class="btn" data-comments-retry>Попробовать снова</button>'
+  } else {
+    els.commentsState.innerHTML =
+      '<span class="comments-empty-icon" aria-hidden="true">💬</span><p>' +
+      esc(message) +
+      '</p>'
+  }
+}
+
+function renderComments({ keepScroll = false } = {}) {
+  if (!els.commentsList) return
+  const comments = state.comments
+  const list = els.commentsList
+  const scrollTop = keepScroll ? list.scrollTop : 0
+
+  if (comments.status === 'loading' && !comments.items.length) {
+    list.hidden = true
+    list.innerHTML = ''
+    renderCommentsState('loading', 'Загружаю комментарии…')
+    return
+  }
+
+  if (comments.status === 'error' && !comments.items.length) {
+    list.hidden = true
+    list.innerHTML = ''
+    renderCommentsState('error', comments.error || 'Не удалось загрузить комментарии')
+    return
+  }
+
+  if (!comments.items.length) {
+    list.hidden = true
+    list.innerHTML = ''
+    renderCommentsState('empty', 'Комментариев пока нет. Напиши первым!')
+    return
+  }
+
+  if (els.commentsState) {
+    els.commentsState.hidden = true
+    els.commentsState.innerHTML = ''
+  }
+  list.hidden = false
+
+  const items = comments.items.slice()
+  if (comments.sort === 'time') {
+    items.sort((a, b) => {
+      const at = Number(a.timestamp) || 0
+      const bt = Number(b.timestamp) || 0
+      if (at && bt) return at - bt
+      if (at) return -1
+      if (bt) return 1
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    })
+  } else {
+    items.sort((a, b) => {
+      const at = new Date(a.createdAt).getTime() || Number(a.id) || 0
+      const bt = new Date(b.createdAt).getTime() || Number(b.id) || 0
+      return bt - at
+    })
+  }
+
+  list.innerHTML = items.map(commentHtml).join('')
+  bindCommentAvatars()
+  list.scrollTop = keepScroll ? scrollTop : 0
+}
+
+function openComments() {
+  if (!state.track) {
+    showToast('Включи трек, чтобы открыть комментарии')
+    return
+  }
+  if (!commentsAvailable(state.track)) {
+    showToast('Комментарии доступны для треков SoundCloud')
+    return
+  }
+  if (state.commentsOpen) {
+    closeComments()
+    return
+  }
+
+  if (state.clipOpen) closeClip()
+  if (state.lyricsOpen) closeLyrics()
+
+  state.commentsOpen = true
+  els.commentsPanel.hidden = false
+  setCommentsButtonState(true)
+  updateCommentsHeader(state.track)
+  updateCommentsAuth()
+  updateCommentsTimeChip()
+  layoutCommentsPanel()
+
+  els.commentsPanel.classList.remove('comments-opening')
+  void els.commentsPanel.offsetWidth
+  els.commentsPanel.classList.add('comments-opening')
+
+  const trackId = String(state.track.id)
+  if (state.comments.trackId !== trackId) {
+    prepareCommentsForTrack(state.track)
+  } else if (!state.comments.items.length && state.comments.status !== 'loading') {
+    loadComments()
+  }
+}
+
+function closeComments() {
+  if (!state.commentsOpen) return false
+  state.commentsOpen = false
+  commentsToken += 1
+  if (state.comments.status === 'loading') state.comments.status = 'idle'
+  state.comments.loadingMore = false
+  if (els.commentsMore) els.commentsMore.hidden = true
+  if (els.commentsPanel) els.commentsPanel.hidden = true
+  setCommentsButtonState(false)
+  return true
+}
+
+function seekFromComment(ms) {
+  if (!state.track) return
+  const target = Math.max(0, Number(ms) || 0)
+  const wasPaused = !trackIsPlaying()
+  seekTo(target)
+  if (wasPaused) togglePlay()
+}
+
+function autoGrowCommentsInput() {
+  if (!els.commentsInput) return
+  els.commentsInput.style.height = 'auto'
+  els.commentsInput.style.height = Math.min(120, els.commentsInput.scrollHeight) + 'px'
+}
+
+async function sendComment() {
+  if (!state.track || !commentsAvailable()) return
+  if (!state.account || !state.account.authenticated) {
+    showToast('Войдите в аккаунт, чтобы оставлять комментарии')
+    closeComments()
+    openAccount()
+    return
+  }
+
+  const text = els.commentsInput.value.trim()
+  if (!text) {
+    els.commentsInput.focus()
+    return
+  }
+  if (state.comments.posting) return
+
+  state.comments.posting = true
+  els.commentsSend.disabled = true
+  els.commentsInput.disabled = true
+
+  try {
+    const timestamp = state.comments.tsAttached ? Math.round(trackPositionMs()) : null
+    const result = await api.commentsPost({
+      trackId: state.track.id,
+      body: text,
+      timestamp,
+    })
+
+    if (result && result.comment) {
+      state.comments.items.unshift(result.comment)
+      state.comments.status = 'ready'
+      const trackId = String(state.track.id)
+      const cached = commentsCache.get(trackId)
+      if (cached) {
+        cached.items = state.comments.items.slice()
+        cached.at = Date.now()
+      }
+      state.track.comments = (Number(state.track.comments) || 0) + 1
+      updateCommentsCount(state.track)
+      updateCommentsHeader(state.track)
+      renderComments()
+      els.commentsList.scrollTop = 0
+    }
+
+    els.commentsInput.value = ''
+    els.commentsInput.style.height = ''
+    showToast('Комментарий отправлен')
+    els.commentsInput.focus()
+  } catch (err) {
+    showToast(errorText(err, 'Не удалось отправить комментарий'))
+  } finally {
+    state.comments.posting = false
+    els.commentsSend.disabled = false
+    els.commentsInput.disabled = false
+  }
+}
+
+function wireComments() {
+  if (!els.commentsBtn) return
+
+  els.commentsBtn.addEventListener('click', () => {
+    if (state.commentsOpen) closeComments()
+    else openComments()
+    els.commentsBtn.blur()
+  })
+
+  els.commentsClose.addEventListener('click', () => {
+    closeComments()
+    els.commentsClose.blur()
+  })
+
+  els.commentsSort.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-sort]')
+    if (!button) return
+    const sort = button.dataset.sort === 'time' ? 'time' : 'new'
+    if (state.comments.sort === sort) return
+    state.comments.sort = sort
+    $$('button[data-sort]', els.commentsSort).forEach((item) => {
+      const active = item === button
+      item.classList.toggle('active', active)
+      item.setAttribute('aria-selected', active ? 'true' : 'false')
+    })
+    try {
+      localStorage.setItem('sc_comments_sort', sort)
+    } catch {}
+    renderComments()
+  })
+
+  els.commentsList.addEventListener('click', (event) => {
+    const timestamp = event.target.closest('.comment-ts')
+    if (timestamp) {
+      event.preventDefault()
+      seekFromComment(Number(timestamp.dataset.ms))
+      return
+    }
+    const author = event.target.closest('[data-user]')
+    if (!author) return
+    const userId = author.dataset.user
+    if (!userId) return
+    closeComments()
+    openProfile(userId)
+  })
+
+  els.commentsList.addEventListener(
+    'scroll',
+    () => {
+      const list = els.commentsList
+      if (list.scrollHeight - list.scrollTop - list.clientHeight < 240) {
+        loadMoreComments()
+      }
+    },
+    { passive: true },
+  )
+
+  els.commentsState.addEventListener('click', (event) => {
+    if (event.target.closest('[data-comments-retry]')) loadComments({ force: true })
+  })
+
+  els.commentsForm.addEventListener('submit', (event) => {
+    event.preventDefault()
+    sendComment()
+  })
+
+  els.commentsInput.addEventListener('input', autoGrowCommentsInput)
+  els.commentsInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      sendComment()
+    }
+  })
+
+  els.commentsTsChip.addEventListener('click', () => {
+    state.comments.tsAttached = !state.comments.tsAttached
+    els.commentsTsChip.classList.toggle('active', state.comments.tsAttached)
+    els.commentsTsChip.setAttribute(
+      'aria-pressed',
+      state.comments.tsAttached ? 'true' : 'false',
+    )
+    updateCommentsTimeChip()
+  })
+
+  els.commentsAuthHint.addEventListener('click', () => {
+    closeComments()
+    openAccount()
+  })
+
+  try {
+    const savedSort = localStorage.getItem('sc_comments_sort')
+    if (savedSort === 'time') {
+      state.comments.sort = 'time'
+      $$('button[data-sort]', els.commentsSort).forEach((item) => {
+        const active = item.dataset.sort === 'time'
+        item.classList.toggle('active', active)
+        item.setAttribute('aria-selected', active ? 'true' : 'false')
+      })
+    }
+  } catch {}
+
+  window.addEventListener('resize', layoutCommentsPanel)
+  if (typeof ResizeObserver === 'function' && els.player) {
+    const observer = new ResizeObserver(layoutCommentsPanel)
+    observer.observe(els.player)
+  }
 }
 
 /* ------------------------------------------------------------------- rpc */
@@ -9206,6 +9835,7 @@ function wireAudio() {
     const ms = audio.currentTime * 1000
     setProgress(ms)
     if (state.lyricsOpen) syncLyricsTime(ms)
+    if (state.commentsOpen) updateCommentsTimeChip()
     updateMediaSessionPosition()
   })
 
@@ -9379,6 +10009,12 @@ function wireControls() {
     }
     if (!els.accountView.hidden) return
 
+    if (event.key === 'Escape' && state.commentsOpen) {
+      event.preventDefault()
+      closeComments()
+      return
+    }
+
     if (event.key === 'Escape' && state.clipOpen) {
       if (document.fullscreenElement) return
       event.preventDefault()
@@ -9531,6 +10167,7 @@ function init() {
   setupMediaSession()
   wireLyrics()
   wireClip()
+  wireComments()
   wireCustomizer()
   wireSettings()
   wireUpdates()

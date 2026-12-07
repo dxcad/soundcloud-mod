@@ -1,7 +1,7 @@
 {
   "name": "soundcloud-mod",
   "productName": "SoundCloud Mod",
-  "version": "1.6.7",
+  "version": "1.6.9",
   "description": "Unofficial SoundCloud desktop player with Discord Rich Presence, synced lyrics and deep customization",
   "main": "main.js",
   "license": "MIT",
@@ -10,6 +10,7 @@
     "start": "electron .",
     "dev": "electron .",
     "pack": "electron-builder --dir",
+    "build": "electron-builder --win nsis portable",
     "dist": "electron-builder --win nsis portable",
     "dist:nsis": "electron-builder --win nsis",
     "dist:portable": "electron-builder --win portable"
@@ -34,7 +35,7 @@
       "preload.js",
       "discord-rpc.js",
       "src/**/*",
-      "assets/**/*",
+      "assets/icon.png",
       "package.json"
     ],
     "win": {

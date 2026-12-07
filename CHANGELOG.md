@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.6.9 — 7 декабря 2026
+
+### Русский
+
+#### Комментарии к треку
+
+- Новая кнопка с иконкой комментария и счётчиком рядом с «Клип» и «Текст».
+- Панель открывается справа, не перекрывает плеер и оформлена в стиле Telegram-бабблов.
+- Комментарии загружаются через SoundCloud API постранично и кэшируются.
+- Аватары 36×36 и имена пользователей ведут в профиль автора.
+- Таймкоды `0:45`, `01:24`, `1:05:10` подсвечиваются и перематывают трек; если он был на паузе, воспроизведение продолжается.
+- Сортировка «Сначала новые» и «По таймкоду (от начала песни к концу)».
+- Поле ввода закреплено снизу, Enter отправляет комментарий, Shift+Enter добавляет строку.
+- Переключатель «Прикрепить таймкод» включён по умолчанию и показывает текущую позицию.
+- Отправка через SoundCloud API с OAuth-токеном и `client_id`; комментарий сразу появляется в ленте.
+- Для гостей показывается подсказка «Войдите в аккаунт, чтобы оставлять комментарии».
+
+#### Документация и сборка
+
+- README полностью переработан: hero-блок, бейджи, якорная навигация, сетка скриншотов 2×2, группы возможностей, сравнение с веб-версией, установка и сборка.
+- Добавлены `assets/logo.png` и `assets/screenshots/*`.
+- Добавлен `npm run build` — короткий алиас для сборки установщика и portable-версии.
+
+### English
+
+#### Track comments
+
+- A new comment button with a counter sits next to “Clip” and “Lyrics”.
+- The panel opens on the right, never covers the player and uses Telegram-style bubbles.
+- Comments are loaded from the SoundCloud API page by page and cached.
+- 36×36 avatars and usernames open the author’s profile.
+- Timestamps such as `0:45`, `01:24` and `1:05:10` are highlighted and seek the track; playback resumes if it was paused.
+- Sorting: “Newest first” and “By timestamp (start to end)”.
+- The composer is pinned to the bottom; Enter sends, Shift+Enter adds a line.
+- The “Attach timestamp” chip is enabled by default and shows the live position.
+- Posting uses the SoundCloud API with an OAuth token and `client_id`; the comment appears in the feed immediately.
+- Guests see a “Sign in to leave comments” hint.
+
+#### Documentation and build
+
+- Fully redesigned README: hero block, badges, anchor navigation, 2×2 screenshot grid, feature groups, web-version comparison, installation and build steps.
+- Added `assets/logo.png` and `assets/screenshots/*`.
+- Added `npm run build` as a short alias for building the installer and portable version.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.9.exe` · `SoundCloud Mod-Portable-1.6.9.exe`
+
 ## 1.6.7 — 6 декабря 2026
 
 ### Русский
