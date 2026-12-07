@@ -977,6 +977,11 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
     });
   }
 
+  function disableCaptions() {
+    if (!player) return;
+    try { player.setOption('captions', 'track', {}); } catch (e) {}
+  }
+
   function apply(command) {
     if (!ready || !player) {
       pending.push(command);
@@ -997,6 +1002,7 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
             startSeconds: Number(command.start) || 0
           });
         }
+        setTimeout(disableCaptions, 350);
       } catch (e) {
         send('yt:event', { event: 'error', errorCode: -1 });
       }
@@ -1041,6 +1047,7 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
       height: '100%',
       playerVars: {
         autoplay: 0,
+        cc_load_policy: 0,
         controls: 0,
         disablekb: 1,
         enablejsapi: 1,
@@ -1058,13 +1065,15 @@ const YOUTUBE_BRIDGE_HTML = `<!doctype html>
           if (startMuted) {
             try { player.mute(); } catch (e) {}
           }
+          disableCaptions();
           send('yt:event', { event: 'ready' });
           var queued = pending;
           pending = [];
           for (var i = 0; i < queued.length; i++) apply(queued[i]);
-          if (!poll) poll = setInterval(function () { postState(false); }, 500);
+          if (!poll) poll = setInterval(function () { disableCaptions(); postState(false); }, 500);
         },
         onStateChange: function (event) {
+          disableCaptions();
           send('yt:event', {
             event: 'state',
             videoId: currentVideoId,

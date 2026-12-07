@@ -33,12 +33,12 @@
 <table cellspacing="0" cellpadding="8">
   <tr>
     <td width="50%" align="center" valign="top">
-      <a href="assets/screenshots/main.png"><img src="assets/screenshots/main.png" alt="Главный экран и темы" width="100%" /></a>
-      <br /><sub><b>Главный экран и темы</b></sub>
+      <a href="assets/screenshots/main.png"><img src="assets/screenshots/main.png" alt="Плейлисты, плеер и космическое оформление" width="100%" /></a>
+      <br /><sub><b>Плейлисты и космическое оформление</b></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <a href="assets/screenshots/lyrics.png"><img src="assets/screenshots/lyrics.png" alt="Караоке-тексты, клипы и чат комментариев" width="100%" /></a>
-      <br /><sub><b>Караоке-тексты, клипы и чат комментариев</b></sub>
+      <a href="assets/screenshots/lyrics.png"><img src="assets/screenshots/lyrics.png" alt="Караоке-тексты с синхронизацией" width="100%" /></a>
+      <br /><sub><b>Караоке-тексты с синхронизацией</b></sub>
     </td>
   </tr>
   <tr>
@@ -47,8 +47,8 @@
       <br /><sub><b>Профили с репостами и лайками</b></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <a href="assets/screenshots/settings.png"><img src="assets/screenshots/settings.png" alt="10-полосный эквалайзер, статистика и настройки" width="100%" /></a>
-      <br /><sub><b>10-полосный эквалайзер, статистика и настройки</b></sub>
+      <a href="assets/screenshots/settings.png"><img src="assets/screenshots/settings.png" alt="Оформление, темы и эффекты" width="100%" /></a>
+      <br /><sub><b>Оформление, темы и эффекты</b></sub>
     </td>
   </tr>
 </table>
@@ -113,7 +113,7 @@
 ## 📥 Установка
 
 1. Открой раздел [Releases](https://github.com/dxcad/soundcloud-mod/releases/latest).
-2. Скачай `SoundCloud Mod-Setup-1.6.9.exe` (установщик) или `SoundCloud Mod-Portable-1.6.9.exe` (portable-версия).
+2. Скачай `SoundCloud Mod-Setup-1.6.10.exe` (установщик) или `SoundCloud Mod-Portable-1.6.10.exe` (portable-версия).
 3. Запусти файл. Установщик позволяет выбрать папку и создать ярлыки на рабочем столе и в меню «Пуск».
 4. При первом запуске создаётся локальный профиль с настройками по умолчанию. Нажми «Войти», если нужны лайки, подписки, комментарии и Go+.
 

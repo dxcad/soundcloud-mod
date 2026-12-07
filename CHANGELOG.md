@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.6.10 — 7 декабря 2026
+
+### Русский
+
+#### Клипы
+
+- Отключены субтитры YouTube: трек субтитров сбрасывается при загрузке, смене состояния плеера и каждые 500 мс, а `cc_load_policy=0` не даёт включить их автоматически.
+- Поверх видео остаётся только караоке-строка приложения, без автосубтитров и автоперевода.
+
+#### Документация
+
+- В README возвращён чёрный логотип.
+- Скриншоты обновлены под тёмную космическую тему с синим акцентом; на них только публичные профили и плейлисты, без данных аккаунта.
+
+### English
+
+#### Clips
+
+- YouTube captions are disabled: the caption track is cleared on load, on player state changes and every 500 ms, while `cc_load_policy=0` prevents them from turning on automatically.
+- Only the app’s karaoke line remains over the video, without auto-captions or auto-translation.
+
+#### Documentation
+
+- Restored the black logo in the README.
+- Updated screenshots for the dark space theme with a blue accent; they show only public profiles and playlists, with no account data.
+
+**Windows:** `SoundCloud Mod-Setup-1.6.10.exe` · `SoundCloud Mod-Portable-1.6.10.exe`
+
 ## 1.6.9 — 7 декабря 2026
 
 ### Русский
